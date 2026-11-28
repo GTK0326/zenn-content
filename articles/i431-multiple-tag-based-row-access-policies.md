@@ -8,7 +8,7 @@ published: false
 
 ## この記事で分かること
 
-行アクセスポリシーを管理していて、法令と社内方針のルールが1本のポリシーに混ざっている人向けの記事です。これまでは1テーブルに1本しか付けられないため、必要なルールの組み合わせごとにポリシーを作っていました。今回の機能で、ルールの数だけ部品を作り、テーブルごとに必要な部品を組み合わせて付けられるようになりました。
+行アクセスポリシーを管理していて、法令と社内方針のルールが1本のポリシーに混ざっている人向けの記事です。これまでは1テーブルに1本しか付けられないため、必要なルールの組み合わせごとにポリシーを作っていました。今回の機能で、ルール1つにつき1本のポリシー（この記事では「部品」と呼びます）をタグに設定し、テーブルごとに必要なタグを付けて組み合わせられるようになりました。
 
 公式リリースノート: [Snowflake Documentation](https://docs.snowflake.com/en/release-notes/2026/other/2026-11-23-multiple-tag-based-row-access-policies)
 
@@ -17,18 +17,15 @@ published: false
 仕様は変更され得るため、最終的には最新の公式ドキュメントで確認ください。
 :::
 
-
 ![](/images/i431-multiple-tag-based-row-access-policies/cover.png)
 
-## ルールの組み合わせの数だけ、ポリシーを作っていた
+## ルールの組み合わせごとに、ポリシーを作り分けていた
 
 行の見せ方を決めるルールは、1か所から来るわけではありません。個人情報やインサイダー情報を誰に見せてよいかは、法令で決まります。どの部署にどの行を見せるかは、会社の方針で決まります。
 
 それでも、テーブルに直接付けられる行アクセスポリシーは1本だけです。2本目を付けようとすると `003549 (23505): Object TRADES already has a ROW_ACCESS_POLICY. Only one ROW_ACCESS_POLICY is allowed at a time.` になります。そのため、テーブルに必要なルールをすべて1本に書き込むしかありませんでした。
 
-### 使う組み合わせごとに、ポリシーを作り分ける
-
-1本に書き込むということは、テーブルが必要とするルールの組み合わせごとに、別のポリシーが要るということです。個人情報・インサイダー・部署の3つのルールなら、考えられる組み合わせは次の7通りです。
+個人情報・インサイダー・部署の3つのルールなら、考えられる組み合わせは次の7通りです。
 
 ```
 RAP_PII_ONLY            個人情報
@@ -40,53 +37,17 @@ RAP_INSIDER_DEPT        インサイダー + 部署
 RAP_PII_INSIDER_DEPT    個人情報 + インサイダー + 部署
 ```
 
-実際に使うのは、このうちのいくつかです。それでも、どのテーブルにどの組み合わせが要るかを考え、使う組み合わせごとにポリシーを作り分ける必要がありました。
-
-同じ組み合わせでも、列名が違えば引数が変わるため、別のポリシーになります。
+実際に使うのは、このうちのいくつかです。それでも、どのテーブルにどの組み合わせが要るかを考え、使う組み合わせごとにポリシーを作り分ける必要がありました。この記事の例では、取引・顧客・社員の3テーブルに3本を作ります。
 
 ![](/images/i431-multiple-tag-based-row-access-policies/before-after.png)
 
-この記事の3テーブルで実際に必要になるのは、そのうちの3通りです。
+困るのは、ルールが変わったときです。個人情報のルールが変われば、個人情報を含むポリシーを全部直す必要があります。1本でも直し忘れると、そのテーブルだけ古いルールのまま個人情報が見え続け、エラーにもなりません。
 
-```sql
--- 取引テーブル用（個人情報 + インサイダー + 部署）
-CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_INSIDER_DEPT
-  AS (DEPARTMENT STRING, IS_PII BOOLEAN, IS_INSIDER BOOLEAN) RETURNS BOOLEAN ->
-      (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))     -- 法令: 個人情報
-  AND (NOT IS_INSIDER OR CURRENT_ROLE() = 'R_COMPLIANCE')             -- 法令: インサイダー
-  AND (CURRENT_ROLE() = 'R_COMPLIANCE'                                -- 社内: 部署
-       OR (CURRENT_ROLE() = 'R_SALES' AND DEPARTMENT = 'SALES')
-       OR (CURRENT_ROLE() = 'R_HR'    AND DEPARTMENT = 'HR'));
+## ルールごとに部品を作り、タグで組み合わせる
 
--- 顧客テーブル用（個人情報だけ）
-CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_ONLY
-  AS (IS_PII BOOLEAN) RETURNS BOOLEAN ->
-      (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'));    -- 法令: 個人情報（コピー2つ目）
+タグに設定した行アクセスポリシー（タグ経由の行アクセスポリシー）を、1つのテーブルに複数適用できるようになりました（Preview）。[ドキュメント](https://docs.snowflake.com/en/user-guide/tag-based-row-access-policies)でも、すべてのルールを1つのポリシーにまとめる代わりに、独立したタグがそれぞれ行フィルタを持つ使い方が紹介されています。
 
--- 社員テーブル用（個人情報 + 部署。部署列の名前が DEPT_CODE）
-CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT
-  AS (DEPT_CODE STRING, IS_PII BOOLEAN) RETURNS BOOLEAN ->
-      (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))     -- 法令: 個人情報（コピー3つ目）
-  AND (CURRENT_ROLE() = 'R_COMPLIANCE'                                -- 社内: 部署（コピー2つ目）
-       OR (CURRENT_ROLE() = 'R_SALES' AND DEPT_CODE = 'SALES')
-       OR (CURRENT_ROLE() = 'R_HR'    AND DEPT_CODE = 'HR'));
-```
-
-同じ個人情報の条件が3本に、部署の条件が2本にコピーされています。新しい組み合わせが要るテーブルが出てくるたびに、ポリシーもコピーも増えていきます。
-
-### 1本直し忘れると、そのテーブルだけ漏れる
-
-法令が変わり、個人情報を見てよいのがコンプライアンスだけになったとします。直すべきなのは、使っている組み合わせのうち、個人情報を含むポリシーすべてです。この記事では3本です。
-
-そのうち1本でも直し忘れると、そのポリシーを付けたテーブルだけ、古いルールのまま個人情報が見え続けます。エラーにもならず、他のテーブルを見ても気づけません。実際に再現した結果は、後半のハンズオンのステップ2で示します。
-
-## ルールの出所ごとにタグを分ける
-
-複数のタグ経由の行アクセスポリシーを、同じテーブルに適用できるようになりました（Preview）。[ドキュメント](https://docs.snowflake.com/en/user-guide/tag-based-row-access-policies)でも、すべてのルールを1つのポリシーにまとめる代わりに、独立したタグがそれぞれ行フィルタを持つ使い方が紹介されています。
-
-仕組みは、1つのタグに1つのポリシーを設定し、テーブルには必要なタグだけを付ける形です。何も指定しなければ、複数のポリシーは AND で結合されます。つまり、すべてのポリシーが TRUE を返した行だけが見えます。
-
-この記事では、ルールを次の3つの部品に分けます。
+やり方は、ルールごとにポリシーを1本作ってタグに設定し、テーブルには必要なタグだけを付けるというものです。複数のタグが付いたテーブルでは、すべてのポリシーを満たした行だけが見えます（AND）。この記事では、次の3つの部品を作ります。
 
 - **RAP_LAW_PII**
   法令由来です。個人情報の行は、人事とコンプライアンスにだけ見せます。
@@ -95,81 +56,100 @@ CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT
 - **RAP_COMPANY_DEPT**
   社内方針由来です。各部署には自部署の行だけを見せます。
 
-部品は、テーブルの列に合わせて選んで付けます。個人情報の列しか無い顧客テーブルには、`RAP_LAW_PII` だけを付ければ済みます。
+部品に分けて運用すると、実務では次の2つの場面にぶつかります。どちらも、この機能に用意された設定で対応できます。
 
-### 列名が違うテーブルにはシグネチャエイリアスを使う
+### 同じルールを、部署列の名前が違うテーブルにも使いたいとき
 
-タグ経由のポリシーは、既定ではポリシーの引数名と同じ名前の列に対応付けられます。部署列が `DEPT_CODE` のように別名になっているテーブルでは、そのままでは対応付けられません。
+取引テーブルでは部署の列が `DEPARTMENT`、社員テーブルでは `DEPT_CODE` という名前になっている、というのはよくあることです。タグ経由のポリシーは、既定ではポリシーの引数と同じ名前の列に効きます。そのままだと、社員テーブルには部署のルールが効きません。
 
-`ALTER TAG` の `ON` 句で引数の組を複数並べると、列名の違うテーブルでも同じポリシーを使えます。組は前から順に試され、テーブルに合った組が使われます。
+この場合は、タグにポリシーを設定するときに、`ON` で列名の候補を並べます（シグネチャエイリアス）。部署の部品を2本作り分ける必要はありません。ハンズオンではステップ3で使います。
 
 ```sql
 ALTER TAG RAP_DEMO.DEMO.TAG_COMPANY_DEPT SET ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_COMPANY_DEPT
   ON (DEPARTMENT STRING), (DEPT_CODE STRING);
 ```
 
-### 例外的に広げたいときは PERMISSIVE を使う
+### 監査担当だけ、部署の制限を外したいとき
 
-AND の結合だけでは、「監査担当には全部署を見せる」のような例外を足せません。条件を足すほど、見える行は減る一方だからです。
+監査担当には全部署の行を見せたい、ただし個人情報などの法令の制限は外したくない、という場面です。部品は既定ではすべて AND で効くので、「監査担当なら OK」という部品を足しても、部署のルールで絞られたままになります。
 
-ポリシーをタグに設定するときに `PERMISSIVE` を付けると、そのポリシーは OR で結合されます。PERMISSIVE 同士を OR でまとめた結果に、残りの RESTRICTIVE（既定）のポリシーが AND でかかります。部署のルールと監査の例外を PERMISSIVE にすれば、監査担当は全部署を見られる一方で、法令の制限は外れません。
-
-## 組み合わせの数だけ作っていたポリシーが、ルールの数で済む
-
-作るポリシーの数は、使う組み合わせの数から、ルールの数（この記事では3本）になります。差が一番はっきり出るのは、ルールが変わったときです。個人情報を見てよいのをコンプライアンスだけにする変更で比べます。
-
-Before では、使っている組み合わせのうち、個人情報を含むポリシーをすべて書き換えます。この記事の3本の場合は次のとおりで、変更と関係ない部署やインサイダーの条件まで書き直すことになります。
+この場合は、部署の部品と「監査担当なら OK」の部品に `PERMISSIVE` を付けます。PERMISSIVE の部品同士は「どれか1つを満たせばよい」（OR）になり、法令の部品は引き続き「必ず満たす」（AND）でかかります。下は監査の部品の設定例で、部署の部品の切り替えも含めた手順はステップ5で示します。
 
 ```sql
-ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_INSIDER_DEPT SET BODY ->
-      (NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE')
-  AND (NOT IS_INSIDER OR CURRENT_ROLE() = 'R_COMPLIANCE')
-  AND (CURRENT_ROLE() = 'R_COMPLIANCE'
-       OR (CURRENT_ROLE() = 'R_SALES' AND DEPARTMENT = 'SALES')
-       OR (CURRENT_ROLE() = 'R_HR'    AND DEPARTMENT = 'HR'));
-
-ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_ONLY SET BODY ->
-      (NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE');
-
-ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT SET BODY ->
-      (NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE')
-  AND (CURRENT_ROLE() = 'R_COMPLIANCE'
-       OR (CURRENT_ROLE() = 'R_SALES' AND DEPT_CODE = 'SALES')
-       OR (CURRENT_ROLE() = 'R_HR'    AND DEPT_CODE = 'HR'));
+-- 部署のルール OR 監査担当 のどちらかを満たせば、部署の制限は通過する
+ALTER TAG RAP_DEMO.DEMO.TAG_COMPANY_AUDIT SET ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_COMPANY_AUDIT PERMISSIVE;
 ```
 
-After では、個人情報の部品1本だけを書き換えます。どのテーブルにどの部品が付いているかは、タグで決まっています。
+## ルールの変更で直す場所が、1か所になる
 
-```sql
-ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_PII SET BODY ->
-  NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE';
+個人情報を見てよいのをコンプライアンスだけに変える場合で比べます。変わるのは、個人情報の条件の1行だけです。
+
+Before では、個人情報を含むポリシーをすべて直します。この記事の例では3本です。
+
+```diff
+ RAP_PII_INSIDER_DEPT（取引用）
+-  (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))
++  (NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE')
+ RAP_PII_ONLY（顧客用）
+-  (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))
++  (NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE')
+ RAP_PII_DEPT（社員用）
+-  (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))
++  (NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE')
 ```
 
-```sql
--- どのテーブルにどの部品を付けるか（After）
-ALTER TABLE RAP_DEMO.DEMO.TRADES SET TAG               -- 個人情報 + インサイダー + 部署
-  RAP_DEMO.DEMO.TAG_LAW_PII = 'on',
-  RAP_DEMO.DEMO.TAG_LAW_INSIDER = 'on',
-  RAP_DEMO.DEMO.TAG_COMPANY_DEPT = 'on';
-ALTER TABLE RAP_DEMO.DEMO.CUSTOMERS SET TAG            -- 個人情報だけ
-  RAP_DEMO.DEMO.TAG_LAW_PII = 'on';
-ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES SET TAG            -- 個人情報 + 部署
-  RAP_DEMO.DEMO.TAG_LAW_PII = 'on',
-  RAP_DEMO.DEMO.TAG_COMPANY_DEPT = 'on';
+After では、個人情報の部品1本だけを直します。
+
+```diff
+ RAP_LAW_PII
+-  NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE')
++  NOT IS_PII OR CURRENT_ROLE() = 'R_COMPLIANCE'
 ```
 
-新しい組み合わせのテーブルが増えても、作る部品は増えません。必要な部品のタグを付けるだけで、法令の変更で直すのも部品1本です。
+Before では、ポリシー本体を差し替える `SET BODY` で、変更と関係ないインサイダーや部署の条件も含めて丸ごと書き直します。After では、どのテーブルにどの部品が付いているかをタグが覚えているので、部品を直せば付いている全テーブルに効きます。
 
 ## 実際に動かしてみよう
 
-Enterprise Edition 以上のアカウントで、ACCOUNTADMIN ロールを使って実行します。従来の方式で事故を再現してから、部品の方式に移します。テーブルは次の3つで、列の構成をわざと変えています。
+Enterprise Edition 以上のアカウントで、ACCOUNTADMIN ロールを使って実行します。ステップ1〜2で従来の方式の直し忘れを再現し、ステップ3〜4で部品の方式に移して同じ変更を入れます。ステップ5では、監査担当だけ部署の制限を外します。
 
-- **TRADES**
-  取引です。部署・個人情報フラグ・インサイダーフラグを持ちます。
-- **CUSTOMERS**
-  顧客です。個人情報フラグだけを持ちます。
-- **EMPLOYEES**
-  社員です。部署列の名前が `DEPT_CODE` になっています。
+### 登場するテーブルとロール
+
+テーブルは3つで、列の構成をわざと変えています。社員は部署の列名が `DEPT_CODE` で、顧客には部署の列がありません。どの行が見えるべきかを判断できるよう、中身も載せます。
+
+```
+TRADES（取引）       ID  DEPARTMENT  個人情報  インサイダー
+                     1   SALES       -         -
+                     2   SALES       あり      -
+                     3   SALES       -         あり
+                     4   HR          あり      -
+                     5   HR          -         -
+
+CUSTOMERS（顧客）    ID  個人情報
+                     1   -
+                     2   あり
+                     3   -
+
+EMPLOYEES（社員）    ID  DEPT_CODE   個人情報
+                     1   SALES       -
+                     2   SALES       あり
+                     3   HR          あり
+                     4   HR          -
+```
+
+「個人情報」「インサイダー」が「あり」の行は、それぞれ `IS_PII`・`IS_INSIDER` 列が TRUE の行です。
+
+ロールは4つで、見せてよい範囲は次のとおりです。
+
+- **R_SALES**
+  SALES 部署の行だけを見せます。個人情報とインサイダー情報は見せません。
+- **R_HR**
+  HR 部署の行だけを見せます。個人情報は見せますが、インサイダー情報は見せません。
+- **R_COMPLIANCE**
+  すべての行を見せます。
+- **R_AUDITOR**
+  ステップ5で使う監査担当です。全部署の行を見せますが、個人情報とインサイダー情報は見せません。
+
+たとえば R_SALES なら、取引で見えるべきなのは ID 1 だけです（ID 2 は個人情報、ID 3 はインサイダー、ID 4・5 は HR）。
 
 :::details セットアップ（DB・テーブル・ロールの作成）
 ```sql
@@ -228,7 +208,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA RAP_DEMO.DEMO TO ROLE R_AUDITOR;
 ```
 :::
 
-ロールごとに見える行の ID は、次のクエリで確かめます。`USE ROLE` を切り替えながら実行します。
+各ステップでは、ロールごとに見える行の ID を次のクエリで確かめます。`USE ROLE` を切り替えながら実行し、結果の `VISIBLE_IDS` に並ぶ ID を期待する結果と見比べます。
 
 ```sql
 USE SECONDARY ROLES NONE;
@@ -243,17 +223,43 @@ SELECT CURRENT_ROLE(), 'EMPLOYEES',
        LISTAGG(ID, ',') WITHIN GROUP (ORDER BY ID) FROM RAP_DEMO.DEMO.EMPLOYEES;
 ```
 
-### ステップ1: 従来の方式で、組み合わせごとのポリシーを1本ずつ付ける
+### ステップ1: 従来の方式で、組み合わせごとのポリシーを付ける
 
-課題の章の3通り（`RAP_PII_INSIDER_DEPT` / `RAP_PII_ONLY` / `RAP_PII_DEPT`）を作り、それぞれのテーブルに直接付けます。
+**期待する結果**: R_SALES には取引 1・顧客 1,3・社員 1、R_HR には取引 4,5・顧客 1,2,3・社員 3,4 が見える。R_COMPLIANCE には全行が見える。
+
+使う組み合わせごとのポリシーを3本作り、それぞれのテーブルに直接付けます。
+
+:::details 3本のポリシーの定義
+```sql
+USE ROLE ACCOUNTADMIN;
+CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_INSIDER_DEPT
+  AS (DEPARTMENT STRING, IS_PII BOOLEAN, IS_INSIDER BOOLEAN) RETURNS BOOLEAN ->
+      (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))
+  AND (NOT IS_INSIDER OR CURRENT_ROLE() = 'R_COMPLIANCE')
+  AND (CURRENT_ROLE() = 'R_COMPLIANCE'
+       OR (CURRENT_ROLE() = 'R_SALES' AND DEPARTMENT = 'SALES')
+       OR (CURRENT_ROLE() = 'R_HR'    AND DEPARTMENT = 'HR'));
+
+CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_ONLY
+  AS (IS_PII BOOLEAN) RETURNS BOOLEAN ->
+      (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'));
+
+CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT
+  AS (DEPT_CODE STRING, IS_PII BOOLEAN) RETURNS BOOLEAN ->
+      (NOT IS_PII OR CURRENT_ROLE() IN ('R_HR', 'R_COMPLIANCE'))
+  AND (CURRENT_ROLE() = 'R_COMPLIANCE'
+       OR (CURRENT_ROLE() = 'R_SALES' AND DEPT_CODE = 'SALES')
+       OR (CURRENT_ROLE() = 'R_HR'    AND DEPT_CODE = 'HR'));
+```
+:::
 
 ```sql
-ALTER TABLE RAP_DEMO.DEMO.TRADES    ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_INSIDER_DEPT    ON (DEPARTMENT, IS_PII, IS_INSIDER);
-ALTER TABLE RAP_DEMO.DEMO.CUSTOMERS ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_ONLY ON (IS_PII);
-ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT ON (DEPT_CODE, IS_PII);
+ALTER TABLE RAP_DEMO.DEMO.TRADES    ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_INSIDER_DEPT ON (DEPARTMENT, IS_PII, IS_INSIDER);
+ALTER TABLE RAP_DEMO.DEMO.CUSTOMERS ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_ONLY         ON (IS_PII);
+ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT         ON (DEPT_CODE, IS_PII);
 ```
 
-実行結果（`R_SALES` / `R_HR` / `R_COMPLIANCE`）:
+実行結果（`R_SALES` / `R_HR`）:
 ```
 +-----------------------------------+
 | ROLE    | TBL       | VISIBLE_IDS |
@@ -270,17 +276,11 @@ ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_
 | R_HR | CUSTOMERS | 1,2,3       |
 | R_HR | EMPLOYEES | 3,4         |
 +--------------------------------+
-
-+----------------------------------------+
-| ROLE         | TBL       | VISIBLE_IDS |
-|--------------+-----------+-------------|
-| R_COMPLIANCE | TRADES    | 1,2,3,4,5   |
-| R_COMPLIANCE | CUSTOMERS | 1,2,3       |
-| R_COMPLIANCE | EMPLOYEES | 1,2,3,4     |
-+----------------------------------------+
 ```
 
-この時点では、3本とも意図どおりに効いています。インサイダーの条件だけを別のポリシーに切り出して足そうとしても、2本目は付けられません。
+**判定**: 期待どおりです。3本とも意図どおりに効いており、R_COMPLIANCE は全行（取引 1〜5・顧客 1〜3・社員 1〜4）が見えました。
+
+この状態で、インサイダーの条件だけを別のポリシーとして足そうとすると、2本目は付けられません。ここで作る `RAP_LAW_INSIDER` は、ステップ3で部品として使います。
 
 ```sql
 CREATE OR REPLACE ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_INSIDER
@@ -295,9 +295,13 @@ ALTER TABLE RAP_DEMO.DEMO.TRADES ADD ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_INS
 003549 (23505): Object TRADES already has a ROW_ACCESS_POLICY. Only one ROW_ACCESS_POLICY is allowed at a time.
 ```
 
-### ステップ2: 法令の変更を、1本だけ直し忘れる
+直接付けられるのは1本だけなので、ルールを足すには既存のポリシー本体に書き加えるしかありません。
 
-個人情報をコンプライアンスだけに見せる変更を入れます。直したのは取引用と社員用の2本で、顧客用の `RAP_PII_ONLY` は直し忘れた想定です。
+### ステップ2: 個人情報のルール変更を、1本だけ直し忘れる
+
+**期待する結果**: 直した取引と社員では、R_HR から個人情報の行（取引 4・社員 3）が消える。直し忘れた顧客では、R_HR に個人情報の ID 2 が見えたまま残る。
+
+個人情報をコンプライアンスだけに見せる変更を、取引用と社員用の2本にだけ入れます。顧客用の `RAP_PII_ONLY` は直し忘れた想定です。
 
 ```sql
 ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_INSIDER_DEPT SET BODY ->
@@ -325,11 +329,13 @@ ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_PII_DEPT SET BODY ->
 +--------------------------------+
 ```
 
-`TRADES` と `EMPLOYEES` からは個人情報の行が消えました。ところが `CUSTOMERS` では、個人情報の ID 2 が人事ロールに見えたままです。
+**判定**: 期待どおり、直し忘れが再現しました。顧客の ID 2 が、新しいルールでは見せてはいけないのに見えています。
 
 ### ステップ3: 部品をタグに設定し、テーブルごとに組み合わせる
 
-ここから部品の方式に移ります。従来の3本を外し、個人情報と部署の部品を作ります。インサイダーの部品は、ステップ1で作った `RAP_LAW_INSIDER` をそのまま使います。
+**期待する結果**: R_COMPLIANCE を含め、ステップ1とまったく同じ行が見える。社員テーブルでは、列名が `DEPT_CODE` でも部署の部品が効く。
+
+従来の3本を外し、部品とタグを作ります。インサイダーの部品 `RAP_LAW_INSIDER` は、ステップ1で作ったものをそのまま使います。
 
 :::details 従来ポリシーの取り外しと、部品・タグの作成
 ```sql
@@ -353,25 +359,28 @@ CREATE OR REPLACE TAG RAP_DEMO.DEMO.TAG_COMPANY_DEPT;
 ```
 :::
 
+タグに部品を設定し、テーブルに必要なタグを付けます。部署の部品には、前述のシグネチャエイリアスで `DEPARTMENT` と `DEPT_CODE` の両方を指定します。
+
 ```sql
+-- 1つのタグに1つの部品
 ALTER TAG RAP_DEMO.DEMO.TAG_LAW_PII      SET ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_PII;
 ALTER TAG RAP_DEMO.DEMO.TAG_LAW_INSIDER  SET ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_INSIDER;
 ALTER TAG RAP_DEMO.DEMO.TAG_COMPANY_DEPT SET ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_COMPANY_DEPT
   ON (DEPARTMENT STRING), (DEPT_CODE STRING);
 
--- 取引: 3部品 / 顧客: 個人情報だけ / 社員: 個人情報と部署
-ALTER TABLE RAP_DEMO.DEMO.TRADES SET TAG
+-- テーブルには必要な部品のタグだけを付ける
+ALTER TABLE RAP_DEMO.DEMO.TRADES SET TAG      -- 個人情報 + インサイダー + 部署
   RAP_DEMO.DEMO.TAG_LAW_PII = 'on',
   RAP_DEMO.DEMO.TAG_LAW_INSIDER = 'on',
   RAP_DEMO.DEMO.TAG_COMPANY_DEPT = 'on';
-ALTER TABLE RAP_DEMO.DEMO.CUSTOMERS SET TAG
+ALTER TABLE RAP_DEMO.DEMO.CUSTOMERS SET TAG   -- 個人情報だけ
   RAP_DEMO.DEMO.TAG_LAW_PII = 'on';
-ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES SET TAG
+ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES SET TAG   -- 個人情報 + 部署
   RAP_DEMO.DEMO.TAG_LAW_PII = 'on',
   RAP_DEMO.DEMO.TAG_COMPANY_DEPT = 'on';
 ```
 
-実行結果（`R_SALES` / `R_HR` / `R_COMPLIANCE`）:
+実行結果（`R_SALES` / `R_HR`）:
 ```
 +-----------------------------------+
 | ROLE    | TBL       | VISIBLE_IDS |
@@ -388,21 +397,15 @@ ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES SET TAG
 | R_HR | CUSTOMERS | 1,2,3       |
 | R_HR | EMPLOYEES | 3,4         |
 +--------------------------------+
-
-+----------------------------------------+
-| ROLE         | TBL       | VISIBLE_IDS |
-|--------------+-----------+-------------|
-| R_COMPLIANCE | TRADES    | 1,2,3,4,5   |
-| R_COMPLIANCE | CUSTOMERS | 1,2,3       |
-| R_COMPLIANCE | EMPLOYEES | 1,2,3,4     |
-+----------------------------------------+
 ```
 
-3つのロールとも、ステップ1の結果と完全に一致しました。ポリシーを部品に分けても、見える行は変わりません。`EMPLOYEES` の `DEPT_CODE` も、エイリアスで部署の部品に対応付けられています。
+**判定**: 期待どおりです。ステップ1と同じ ID が並び、R_COMPLIANCE も全行が見えました。社員テーブルでも R_SALES には SALES の行だけが見えており、`DEPT_CODE` に部署の部品が効いています。
 
-### ステップ4: 法令の変更を、部品1本だけで入れる
+### ステップ4: 個人情報のルール変更を、部品1本で入れる
 
-ステップ2と同じ変更を入れます。今度は `RAP_LAW_PII` の1本だけを書き換えます。
+**期待する結果**: 3つのテーブルすべてで、R_HR から個人情報の行（取引 4・顧客 2・社員 3）が消える。
+
+ステップ2と同じ変更を、今度は `RAP_LAW_PII` の1本にだけ入れます。
 
 ```sql
 ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_PII SET BODY ->
@@ -420,11 +423,15 @@ ALTER ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_LAW_PII SET BODY ->
 +--------------------------------+
 ```
 
-ステップ2で漏れていた `CUSTOMERS` の ID 2 も含めて、3つのテーブルから個人情報の行が同時に消えました。直す場所が1か所なので、直し忘れが起きません。
+**判定**: 期待どおりです。ステップ2で残っていた顧客の ID 2 も消えました。直す場所が1か所なので、直し忘れが起きません。
 
-### ステップ5: 監査担当の例外を PERMISSIVE で足す
+### ステップ5: 監査担当だけ、部署の制限を外す
 
-監査担当の `R_AUDITOR` には、部署の制限を外して全部署を見せます。ただし、法令の制限は残します。部署の部品と監査の例外を PERMISSIVE にします。
+**期待する結果**: R_AUDITOR には SALES と HR の両方の行が見える。ただし個人情報とインサイダー情報の行は見えないので、取引 1,5・顧客 1,3・社員 1,4 になる。R_SALES の結果は変わらない。
+
+部署の部品を PERMISSIVE に切り替え、「監査担当なら OK」の部品を PERMISSIVE で足します。部署の部品は既にタグに設定済みなので、切り替えには `FORCE` を付けます（付けなかった場合のエラーは次の章で示します）。
+
+監査の部品の引数には、取引と社員の両方にある `ID` 列を指定しています。条件の中では使いません。監査のタグは、部署の部品が付いている取引と社員にだけ付けます。
 
 ```sql
 ALTER TAG RAP_DEMO.DEMO.TAG_COMPANY_DEPT SET ROW ACCESS POLICY RAP_DEMO.DEMO.RAP_COMPANY_DEPT
@@ -460,22 +467,20 @@ ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES SET TAG RAP_DEMO.DEMO.TAG_COMPANY_AUDIT = 'o
 +-----------------------------------+
 ```
 
-`R_AUDITOR` には SALES と HR の両方の行が見えています。それでも、個人情報とインサイダー情報の行は見えません。法令の部品が RESTRICTIVE のまま AND でかかっているためです。
-
-`R_SALES` の結果は変わりませんでした。
+**判定**: 期待どおりです。R_AUDITOR は SALES（取引 1・社員 1）と HR（取引 5・社員 4）の両方が見え、個人情報とインサイダーの行は見えていません。R_SALES はステップ3と同じ結果のままです。
 
 ## 部品に分けるときに気をつけること
 
-部品に分けると、1本のポリシーでは起きなかった食い違いが出ます。実機で確認したのは次の3点です。
+実機で確認した、知らないと事故につながる点は次の3つです。
 
 - **直接付けたポリシーが1本でもあると、タグ経由の部品はすべて無効になる**
-  `TRADES` に `TRUE` を返すだけのポリシーを直接付けると、`R_SALES` に 1〜5 の全行が見えました。`POLICY_REFERENCES` にも、直接付けたポリシーしか出てきません。古い1本のポリシーを外し忘れたまま部品に移ると、部品は効きません。
-- **引数名が列と合わないテーブルでは、部品はエラーにならずに無視される**
-  個人情報の列を `PII_FLAG` という名前にしたテーブルに `TAG_LAW_PII` を付けても、`R_SALES` に個人情報の行が見えました。タグを付けるときもエラーは出ず、`POLICY_STATUS` に `TAG_BASED_ROW_ACCESS_POLICY_COLUMNS_DO_NOT_MATCH` と出るだけです。
-- **設定済みの部品を PERMISSIVE に切り替えるには `FORCE` が必要になる**
+  取引テーブルに TRUE を返すだけのポリシーを直接付けると、R_SALES に取引 1〜5 の全行が見えました。従来のポリシーを外し忘れたまま部品に移ると、部品は効きません。
+- **ポリシーの引数と同じ名前の列が無いテーブルでは、部品はエラーなしで無視される**
+  個人情報の列名を `PII_FLAG` にしたテーブルに `TAG_LAW_PII` を付けても、R_SALES に個人情報の行が見えました。エラーは出ず、`POLICY_REFERENCES` の `POLICY_STATUS` に `TAG_BASED_ROW_ACCESS_POLICY_COLUMNS_DO_NOT_MATCH` と出るだけです。
+- **設定済みの部品を PERMISSIVE に切り替えるには `FORCE` が要る**
   ステップ5で `FORCE` を付けずに実行すると、`003549 (23505): Object TAG_COMPANY_DEPT already has a ROW_ACCESS_POLICY. Only one ROW_ACCESS_POLICY is allowed at a time.` になりました。
 
-引数名が合わなかったときの `POLICY_REFERENCES` は、次のように見えます。
+2点目は、見える行だけを見ていても気づけません。部品を付けたテーブルでは、`POLICY_STATUS` が `ACTIVE` になっているかを確かめておくと安心です。次の例の `CONTRACTS` は、2点目で使った `PII_FLAG` 列のテーブルです。
 
 ```sql
 SELECT POLICY_NAME, TAG_NAME, POLICY_STATUS
@@ -493,8 +498,6 @@ FROM TABLE(RAP_DEMO.INFORMATION_SCHEMA.POLICY_REFERENCES(
 +-----------------------------------------------------------------------------+
 ```
 
-2点目は、クエリの結果だけを見ていると気づけません。部品を付けたテーブルでは、`POLICY_STATUS` が `ACTIVE` になっているかを確かめておくと安心です。
-
 ## 検証コード
 
 この記事のハンズオンで使用した SQL を Jupyter Notebook（.ipynb）形式で公開しています。
@@ -505,7 +508,7 @@ Snowflake Notebooks にインポートして、そのまま自分の環境で実
 
 ## まとめ
 
-これまでは1テーブルに1本しか付けられないため、ルールの組み合わせごとにポリシーを作り、同じ条件をコピーしていました。ルールの数だけ部品を作ってタグで組み合わせれば、結果は変わらないまま、変更は部品1本で済みます。仕様の詳細は[タグベースの行アクセスポリシーのドキュメント](https://docs.snowflake.com/en/user-guide/tag-based-row-access-policies)で確認できます。
+これまでは1テーブルに1本しか付けられないため、ルールの組み合わせごとにポリシーを作り、同じ条件をコピーしていました。ルールの数だけ部品を作ってタグで組み合わせれば、見える範囲は変わらないまま、ルールの変更は部品1本で済みます。仕様の詳細は[タグベースの行アクセスポリシーのドキュメント](https://docs.snowflake.com/en/user-guide/tag-based-row-access-policies)で確認できます。
 
 ## 参考リンク
 
