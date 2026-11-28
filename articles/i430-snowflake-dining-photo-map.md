@@ -26,18 +26,17 @@ published: false
 
 ## やってみたかったこと
 
-私は外食すると、料理を iPhone で撮ることが多いです。
-あとでフォトライブラリを見返して、どんなものを食べたかを振り返るためです。
+私は外食すると、料理を iPhone で撮ります。
+あとでフォトライブラリを見返して、何を食べたかを振り返るためです。
 
 行った店は、Google マップの「行った」リストに入れています。
-近くに寄ったときに、ここの店はおいしかったなと思い出すのに使っています。
+近くに寄ったときに、おいしかった店を思い出すのに使っています。
 
-撮った写真は、Google フォトに自動でバックアップされるようにしています。
-その結果、写真には撮影日時と位置が残り、店は「行った」リストに残ります。
+撮った写真は、Google フォトに自動でバックアップされます。
+その結果、写真には撮影日時と位置が、店は「行った」リストに残ります。
 
 記録はそろっているのに、「いつ・どこで・何を食べたか」をまとめて振り返るのは難しいままでした。
-写真は撮った順に並ぶだけで、店名や料理の種類と合わせて見ることはできません。
-そこで、写真と「行った」リストを合わせて地図の上に並べ、外食の記録を振り返れるようにしてみました。
+そこで、写真と「行った」リストを合わせ、外食の記録を地図で振り返れるようにしてみました。
 
 ### 同じことを試すのに必要なもの
 
@@ -52,9 +51,25 @@ published: false
 
 ## Snowflake の中だけで完結する構成
 
-Snowflake の中のオブジェクトと、それぞれの読み書きの関係は次のとおりです。
+写真を stage に置いてからは、非構造データの分析でよく使う工程を、すべて Snowflake の機能でまかなっています。
+手元で行うのは写真を JPEG に変えて stage に上げるところまでで、Snowflake の外へ通信するのは④で Google に店名を送るときだけです。
 
 ![システム概要図](/images/i430-snowflake-dining-photo-map/overview.png)
+
+図の①〜⑥は、次の6つの機能に対応します。
+
+1. **stage**（非構造データの格納）
+   写真を置き、ディレクトリテーブルでファイルの一覧を SQL から引けるようにします。
+2. **Stored Procedure**（非構造データの加工）
+   Python で写真を読み、AI に渡す大きさに縮小して stage に書き戻します。
+3. **AI_CLASSIFY**（AI による分類）
+   stage の画像を `TO_FILE` で渡し、写っている料理を分類します。
+4. **External Access Integration**（外部 API へのアクセス）
+   Google Places API を呼び、「行った」の店の位置を調べます。API キーはシークレットに入れます。
+5. **Marketplace Data**（Marketplace のデータの利用）
+   Overture Maps のデータから、写真の近くの飲食店を `ST_DWITHIN` で探します。
+6. **Streamlit in Snowflake**（アプリ）
+   写真を地図に並べて表示し、アプリ上で確定した店名を表に書き戻します。
 
 処理の流れで並べると、次のようになります。
 
@@ -71,31 +86,10 @@ flowchart LR
   S4 <-->|店名で検索| G[Google Places API]
 ```
 
-写真を stage に置いてからは、処理はすべて Snowflake の中で進みます。
-手元で行うのは、Takeout の zip から写真を取り出し、iPhone の HEIC 形式を JPEG に変えて stage に上げるところまでです。
-
-画像のような非構造データを分析するときによく使う工程を、すべて Snowflake の機能でまかなっています。
-工程ごとに使った機能は、次の6つです。
-
-1. **stage**
-   非構造データの格納です。写真を stage に置き、ディレクトリテーブルでファイルの一覧を SQL から引けるようにします。
-2. **Stored Procedure**
-   非構造データの加工です。Python で stage の写真を読み、AI に渡す大きさに縮小して stage に書き戻します。
-3. **AI_CLASSIFY**
-   AI による分類です。stage の画像を `TO_FILE` で渡し、写真に写っている料理を分類します。
-4. **External Access Integration**
-   外部 API へのアクセスです。Snowflake の中から Google Places API を呼び、「行った」の店の位置を調べます。API キーはシークレットに入れます。
-5. **Marketplace Data**
-   Marketplace のデータの利用です。Overture Maps のデータから、写真の近くにある飲食店を `ST_DWITHIN` で探します。「行った」に入れていない店にも名前を付けられます。
-6. **Streamlit in Snowflake**
-   アプリです。写真の位置を地図に並べ、点を選ぶとその場所の写真と店名を表示します。アプリ上で確定した店名は、表に書き戻します。
-
-Snowflake から外へ通信するのは、4番目で Google に店名を送るときだけです。
-写真そのものは Snowflake の外に出しません。
-
 ## 作るときに工夫したところ
 
-作るときに工夫したのは次の3点です。
+工夫したのは次の3点です。
+1つ目は料金を抑えるため、残りの2つは店名の精度を上げるためです。
 
 - AI に渡す画像を Snowflake の中で縮小する
 - 「行った」リストと Places API の結果を店の ID で突き合わせる
@@ -103,66 +97,48 @@ Snowflake から外へ通信するのは、4番目で Google に店名を送る�
 
 ### AI に渡す画像を Snowflake の中で縮小する
 
-iPhone の写真は 4284×5712 などの大きさがあり、そのまま AI に渡すとトークンを多く使います。
-そこで、地図アプリで見せる原寸の写真とは別に、AI_CLASSIFY に渡す長辺384pxの JPEG を作りました。
-
-同じ5枚の写真を「食べ物 / 食べ物以外」の2択で分類して比べたところ、原寸では1枚あたり約3,490トークン、384pxでは約815トークンでした。
-消費したクレジットも、0.0283 から 0.0066 へと約4分の1になりました。
-5枚とも、分類の結果は同じでした。
+- **課題**
+  iPhone の写真（4284×5712 など）を原寸のまま AI_CLASSIFY に渡すと、トークンを多く使います。
+- **工夫**
+  表示用の原寸とは別に、長辺384pxの画像を Stored Procedure で作って AI に渡しました。
+- **結果**
+  同じ5枚で比べると、1枚あたり約3,490トークンが約815トークンになり、クレジットは**約4分の1**になりました。分類の結果は同じでした。
 
 ![AI に渡す画像を縮小する](/images/i430-snowflake-dining-photo-map/kufu_resize.png)
 
-縮小は Python のストアドプロシージャで、stage の写真を読んで stage に書き戻します。
-手元の Python で縮小した結果と20枚で比べたところ、寸法は20枚すべてで一致し、画素の差は平均 1.03/255 でした。
-AI_CLASSIFY の結果も、20枚中19枚で完全に一致しました。
-
-XS のウェアハウスで、20枚の縮小に15.4秒かかりました。
-今回 Snowflake の中で縮小したのはこの20枚で、残りは手元で同じ条件で縮小したものを使っています。
+Snowflake の中での縮小は20枚で試し、手元で縮小した画像と分類結果が20枚中19枚で一致することを確かめています。
 
 ### 「行った」リストと Places API の結果を店の ID で突き合わせる
 
-Takeout で書き出した「行った」リストには、緯度経度が入っていません。
-入っているのは店名と、Google マップの URL に含まれる `0x...:0x...` という形の ID だけです。
-
-そこで、店名で Places API を検索し、返ってきた店の位置を使うことにしました。
-ただし、店名だけで検索すると、同じチェーンの別の支店が返ってくることがあります。
-
-この ID の後半は、Google マップの店の ID（CID）を16進数で表したものです。
-Places API が返す `googleMapsUri` の `?cid=` の値（10進数）と一致したときだけ、同じ店と判定しました。
+- **課題**
+  Takeout の「行った」リストには緯度経度がなく、店名で Places API を検索すると、同じチェーンの別の支店も返ってきます。
+- **工夫**
+  「行った」の URL にある ID（`0x...:0x...` の後半）は、Google マップの店の ID（CID）を16進数で表したものです。Places API が返す `googleMapsUri` の `?cid=` と一致した店だけを採用しました。
+- **結果**
+  **360件中331件**で一致しました。行った店の正しい位置が分かり、別の支店と取り違えずに写真と紐付けられます。
 
 ![店の ID で突き合わせる](/images/i430-snowflake-dining-photo-map/kufu_cid.png)
 
-360件の「行った」の店のうち、331件で ID が一致しました。
-ID で突き合わせたことで、「行った」の店の正しい位置が分かります。
-その結果、写真と「行った」の店を、同じチェーンの別の支店と取り違えずに紐付けられるようになりました。
-
 ### 位置だけで店名を決めない
 
-写真の位置の近くに店が1軒しかなければ、その店で食べたと考えてよさそうです。
-しかし実際には、写真から50m 以内にある飲食店は中央値で10.5軒あり、多い写真では118軒ありました。
-これだけ店があると、一番近い店を機械的に付けても、隣の店の名前が付いてしまいがちです。
-
-そこで、店名は次の順に判定し、決められないときは「店名なし」にしました。
+- **課題**
+  写真から50m 以内の飲食店は中央値で**10.5軒**、多い写真では**118軒**あり、一番近い店が食べた店とは限りません。
+- **工夫**
+  「行った」の店を優先して順に判定し、決められないときは店名なしにしました。範囲は GPS の誤差に合わせて30m〜100m で変えています。
+- **結果**
+  **639枚中329枚**に自動で店名が付きました。自動の店名は理由と一緒に表示し、自分で OK を押した店だけを「確定」とします。
 
 ![位置だけで店名を決めない](/images/i430-snowflake-dining-photo-map/kufu_store_name.png)
 
-範囲は、写真に記録された GPS の誤差を使って30m〜100m で変えています。
-この方法で、639枚の外食の写真のうち329枚に店名が付きました。
-残りの310枚は、アプリ上で近くの店から選べるようにしています。
-
-自動で付けた店名は、アプリでは「自動」と表示し、なぜその店になったかも出します。
-自分で OK を押した店だけを「確定」として扱います。
-
 ## 実際に動かしてみよう
 
-前半でアプリを構築し、後半で実際に使ってみます。
-SQL はそれぞれ要点だけを載せています。
-全部の SQL と手順は、記事の最後に載せたリポジトリにあります。
+ステップ1〜7でアプリを構築し、最後に使ってみます。
+各ステップでは、作成のコードを折りたたみ、確認の SELECT と結果だけを見せます。
+全部の SQL は、記事の最後のリポジトリにあります。
 
 ### ステップ1: stage に写真を取り込む
 
-[AI_CLASSIFY](https://docs.snowflake.com/en/sql-reference/functions/ai_classify) は、`SNOWFLAKE_FULL` で暗号化した内部 stage のファイルを扱えないため、`SNOWFLAKE_SSE` で stage を作ります。
-ディレクトリテーブルを有効にしておくと、stage のファイルを SQL で一覧にできます。
+[AI_CLASSIFY](https://docs.snowflake.com/en/sql-reference/functions/ai_classify) で読めるよう、`SNOWFLAKE_SSE` で暗号化し、ディレクトリテーブルを有効にした stage を作って写真を PUT します。
 
 :::details stage の作成
 
@@ -174,7 +150,7 @@ CREATE STAGE FOOD_PHOTO_MAP.CORE.PHOTOS
 
 :::
 
-手元で JPEG に変えた写真を PUT で上げたあと、ディレクトリテーブルで件数を確かめます。
+確認:
 
 ```sql
 SELECT SPLIT_PART(relative_path, '/', 1) AS folder,
@@ -196,11 +172,11 @@ GROUP BY 1;
 +----------+-------+------+
 ```
 
-原寸の写真は約8GB ありますが、AI に渡す縮小版は64MB に収まっています。
+原寸は約8GB ありますが、AI に渡す縮小版は**64MB** に収まっています。
 
 ### ステップ2: Stored Procedure で画像を縮小する
 
-stage の写真を `session.file.get_stream` で読み、縮小して `put_stream` で書き戻します。
+stage の原寸画像を `session.file.get_stream` で読み、384pxに縮小して `put_stream` で書き戻します。
 
 :::details Stored Procedure の作成（画像の縮小）
 
@@ -236,11 +212,7 @@ $$;
 
 ### ステップ3: AI_CLASSIFY で料理を分類する
 
-分類は2段階で行います。
-まず全部の写真を食べ物かどうかの2択で分け、食べ物の写真だけを21分類にかけます。
-
-1段目は、食べ物かどうかの2択です。
-画面やポスターに映った料理は、EXIF では見分けられないため、説明文で「食べ物以外」に入れるよう指示しています。
+料金を抑えるため、全部の写真をまず「食べ物 / 食べ物以外」の2択で分け、食べ物だけを21分類にかけます。
 
 :::details AI_CLASSIFY の実行（1段目）
 
@@ -264,7 +236,7 @@ SELECT photo_id, res:value:labels::ARRAY, res::VARIANT, res:error::STRING, 'stag
 
 :::
 
-結果を集計します。
+確認:
 
 ```sql
 SELECT l.value::STRING AS label, COUNT(*) AS n
@@ -284,15 +256,12 @@ GROUP BY 1;
 +----------+------+
 ```
 
-XS のウェアハウスで、2,547枚の判定は1分33秒で終わりました。
-2段目は、この742枚だけに21分類をかけます。
-SQL の形は同じで、カテゴリを21個並べ、`output_mode` を `multi` にしています。
-21分類のカテゴリは、簡易的に作ったものです。
+2,547枚の2択は、XS のウェアハウスで1分33秒でした。
+2段目は、この**742枚**だけを簡易的に作った21分類にかけます。
 
 ### ステップ4: External Access Integration で Places API を呼ぶ
 
-外に出られる先を `places.googleapis.com` だけに絞ったネットワークルールを作り、外部アクセス統合に登録します。
-API キーはシークレットに入れ、統合から使えるようにします。
+`places.googleapis.com` だけに出られる External Access Integration と API キーのシークレットを作り、「行った」の店名で Text Search を呼ぶプロシージャから使います。
 
 :::details External Access Integration の作成
 
@@ -310,9 +279,6 @@ CREATE EXTERNAL ACCESS INTEGRATION GOOGLE_PLACES_ACCESS
 ```
 
 :::
-
-プロシージャの中では、`_snowflake.get_generic_secret_string` でキーを取り出して Text Search を呼びます。
-返ってきた店のうち、「行った」の ID と CID が一致したものだけを採用します。
 
 :::details Stored Procedure の作成（Places API の呼び出し）
 
@@ -341,7 +307,7 @@ def cid_of(feature_id):
 def run(session, max_calls):
     key = _snowflake.get_generic_secret_string("key")
     # 「行った」の店ごとに店名で検索し、googleMapsUri の cid が一致した結果を VISITED_GEO に保存する
-    # （全文はリポジトリの sql/17_visited_geo.sql）
+    # （全文はリポジトリの sql/10_visited_geo.sql）
     ...
 $$;
 
@@ -350,7 +316,7 @@ CALL FOOD_PHOTO_MAP.CORE.FETCH_VISITED_GEO(400);
 
 :::
 
-突き合わせの結果を確かめます。
+確認:
 
 ```sql
 SELECT COUNT(*) AS total,
@@ -369,10 +335,11 @@ FROM FOOD_PHOTO_MAP.CORE.VISITED_GEO;
 +-------+-----------+--------+
 ```
 
+**360件中331件**で CID が一致しました。
+
 ### ステップ5: Marketplace Data で近くの飲食店を探す
 
-Marketplace で Overture Maps の Places のデータを取得すると、`OVERTURE_MAPS_PLACES` というデータベースとして使えます。
-写真ごとに、200m 以内にある場所を `ST_DWITHIN` で集めます。
+Marketplace の Overture Maps（`OVERTURE_MAPS_PLACES`）から、写真ごとに200m 以内の場所を `ST_DWITHIN` で集め、工夫の章の順に店名を付けます。
 
 :::details Marketplace Data の参照（近くの店を集める）
 
@@ -390,8 +357,7 @@ JOIN OVERTURE_MAPS_PLACES.CARTO.PLACE p
 
 :::
 
-この候補と、ステップ4で位置が分かった「行った」の店を使って、工夫の章で示した順に店名を付けます。
-付け方ごとの枚数は次のとおりです。
+確認:
 
 ```sql
 SELECT store_method, COUNT(*) AS n
@@ -414,13 +380,13 @@ GROUP BY 1 ORDER BY 2 DESC;
 +-------------------+-----+
 ```
 
-`auto_visited_geo` は範囲内に「行った」の店が1軒だけあった写真、`visited_ambiguous` は2軒以上あって決めきれなかった写真です。
-`confirmed` は、アプリ上で私が OK を押した写真です。
+`auto_visited_geo` は「行った」の店が1軒だけ、`visited_ambiguous` は2軒以上、`confirmed` は私が OK を押した写真です。
 
 ### ステップ6: Streamlit in Snowflake で地図にする
 
-地図は pydeck の `ScatterplotLayer` で描きます。
-`st.pydeck_chart` に `on_select="rerun"` を渡すと、選んだ点をアプリ側で受け取れます。
+pydeck の `ScatterplotLayer` で地図を描き、`on_select="rerun"` で選んだ点を受け取ります。
+
+:::details Streamlit in Snowflake のコード（地図）
 
 ```python
 deck = pdk.Deck(
@@ -431,10 +397,14 @@ deck = pdk.Deck(
 event = st.pydeck_chart(deck, on_select="rerun", selection_mode="single-object", key="map", height=560)
 ```
 
+:::
+
 ### ステップ7: Streamlit in Snowflake から確定した店を書き戻す
 
-OK を押した店は、`MERGE` で表に保存します。
-表示用のビューでは、この表にある店を自動で付けた店より優先します。
+OK を押した店を `MERGE` で表に保存します。
+`@st.fragment` で写真の欄だけを描き直すので、地図で選んだ点は外れません。
+
+:::details Streamlit in Snowflake のコード（書き戻し）
 
 ```python
 session.sql("""
@@ -448,54 +418,33 @@ session.sql("""
 """, params=[pid, overture_id, google_place_id, store_name]).collect()
 ```
 
-写真の欄は `@st.fragment` の中に置き、保存したあとは `st.rerun(scope="fragment")` でその欄だけを描き直します。
-ページ全体を描き直さないので、地図で選んだ点が外れません。
+:::
 
 ### アプリを使ってみる
 
-アプリを開くと、外食の写真が日本地図の上に点で並びます。
-639枚の写真が、309か所に分かれて表示されています。
-
-![日本全体の地図](/images/i430-snowflake-dining-photo-map/map_overview.png)
-
-サイドバーでカテゴリを選ぶと、そのカテゴリの写真だけが地図に残ります。
-「ラーメン・つけ麺」を選ぶと、147枚・105か所に絞られました。
+カテゴリで絞り込むと、そのカテゴリの写真だけが地図に残ります。
+「ラーメン・つけ麺」では、**147枚・105か所**になりました。
 
 ![カテゴリをラーメンに絞った地図](/images/i430-snowflake-dining-photo-map/map_ramen.png)
 
-点を選ぶと、その場所で撮った写真と店名が表示されます。
-店名の下には、なぜその店になったかが出ます。
-千葉のラーメン山岡家で撮った次の写真は、写真から30m 以内にある「行った」の店が1軒だけだったので、その店が自動で付いています。
+点を選ぶと、写真と店名、その店になった理由が出ます。
+千葉のラーメン山岡家の写真では、30m 以内の「行った」の店が1軒だけだったため、自動で店名が付きました。
 
 ![写真と店名、理由の表示](/images/i430-snowflake-dining-photo-map/place_detail.png)
 
-自動で付いた店が合っていれば、「この店で OK」を押して確定します。
-同じ場所で前後3時間以内に撮った未確定の写真があるときは、同じ食事とみなして「この店で OK（3 枚）」のようにまとめて確定できます。
-
-店が違っていたときは、「店を選び直す」を開いて近くの店の一覧から選びます。
-一覧には、写真から200m 以内にある Overture の飲食店が近い順に並びます。
-この写真では16件が候補になり、Overture のデータでも同じ店が一番近く（8m）にありました。
+合っていれば「この店で OK」で確定します。
+前後3時間以内に同じ場所で撮った写真は、まとめて確定できます。
+違っていれば「店を選び直す」で、200m 以内の飲食店（この写真では16件）から選びます。
 
 ![店を選び直す一覧](/images/i430-snowflake-dining-photo-map/choose_store.png)
 
 ## 注意点
 
-Places API で取った緯度経度は、30日までしか保存できません。
-Places API で取得した内容は、そのままずっと保存してよいわけではないためです。
-[Places API のポリシー](https://developers.google.com/maps/documentation/places/web-service/policies)では、place ID は期限なく保存できますが、緯度経度は30日までの一時保存に限られています。
-Google が返した店名や住所は、保存してよい例外に入っていません。
+Places API で取った緯度経度は、[Places API のポリシー](https://developers.google.com/maps/documentation/places/web-service/policies)で30日までの一時保存に限られています。
+place ID は期限なく保存できますが、店名や住所も保存してよい例外には入っていません。
 
-そこで、店名を付け終えたら、Google から取った緯度経度・店名・住所を表から消しました。
-残しているのは、place ID と、写真と店を結び付けた結果だけです。
-アプリで「行った」の店から選び直す候補が要るのは、近くに「行った」の店が2軒以上あった写真だけなので、その写真の分だけ候補を別の表に残しています。
-
-```sql
-UPDATE FOOD_PHOTO_MAP.CORE.VISITED_GEO
-SET latitude = NULL, longitude = NULL, display_name = NULL, address = NULL;
-```
-
-結び付けた結果は残っているので、写真を追加しない限り Places API を呼び直す必要はありません。
-写真を追加したときは、位置を取り直して店名を付け、また消す、という順で動かします。
+そこで、写真と店を結び付けた結果と、アプリで選び直す候補だけを残し、Google から取った緯度経度・店名・住所は消しました。
+結果は残るので、写真を追加しない限り Places API を呼び直す必要はありません。
 
 ## ソースコード
 
