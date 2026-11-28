@@ -3,7 +3,8 @@ title: "1本にまとめていた行アクセスポリシーを出所ごとに�
 emoji: "🧩"
 type: "tech"
 topics: ["snowflake", "governance", "security", "rowaccesspolicy", "tag"]
-published: false
+published: true
+published_at: 2026-12-02 00:00
 ---
 
 ## この記事で分かること
@@ -484,7 +485,11 @@ ALTER TABLE RAP_DEMO.DEMO.EMPLOYEES SET TAG RAP_DEMO.DEMO.TAG_COMPANY_AUDIT = 'o
 - **ポリシーの引数と同じ名前の列が無いテーブルでは、部品はエラーなしで無視される**
   個人情報の列名を `PII_FLAG` にしたテーブルに `TAG_LAW_PII` を付けても、R_SALES に個人情報の行が見えました。エラーは出ず、`POLICY_REFERENCES` の `POLICY_STATUS` に `TAG_BASED_ROW_ACCESS_POLICY_COLUMNS_DO_NOT_MATCH` と出るだけです。
 - **設定済みの部品を PERMISSIVE に切り替えるには `FORCE` が要る**
-  ステップ5で `FORCE` を付けずに実行すると、`003549 (23505): Object TAG_COMPANY_DEPT already has a ROW_ACCESS_POLICY. Only one ROW_ACCESS_POLICY is allowed at a time.` になりました。
+  ステップ5で `FORCE` を付けずに実行すると、次のエラーになりました。
+
+  ```
+  003549 (23505): Object TAG_COMPANY_DEPT already has a ROW_ACCESS_POLICY. Only one ROW_ACCESS_POLICY is allowed at a time.
+  ```
 
 2点目は、見える行だけを見ていても気づけません。部品を付けたテーブルでは、`POLICY_STATUS` が `ACTIVE` になっているかを確かめておくと安心です。次の例の `CONTRACTS` は、2点目で使った `PII_FLAG` 列のテーブルです。
 
