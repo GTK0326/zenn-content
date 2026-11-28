@@ -38,8 +38,8 @@ published: false
 
 次の3つがあれば、同じことを試せます。
 
-- **自分が食べた料理や行った店の写真（位置情報付き）**
-  地図に置くため、撮影位置が記録されている必要があります。位置情報があれば、どこに保存した写真でも使えます。
+- **自分が食べた料理や行った店の写真**
+  地図に置くため、撮影位置の情報が必要です。スマホで撮った写真には、たいてい位置情報がメタデータとして入っていると思います。私は iPhone で撮っています。
 - **Google マップの「行った」リスト**
   写真に店名を付けるときに使います。
 - **Google Places API のキー**
@@ -57,12 +57,11 @@ Snowflake の中のオブジェクトと、それぞれの読み書きの関係�
 flowchart LR
   T[Google Takeout] -->|手元で JPEG にして PUT| S1
   subgraph SF[Snowflake]
-    S1[1. 格納<br>stage] --> S2[2. 加工<br>Python ストアド<br>プロシージャ]
-    S2 --> S3[3. AI による分類<br>AI_CLASSIFY]
-    S3 --> S4[4. 外部 API<br>外部アクセス統合]
-    S4 --> S5[5. Marketplace<br>Overture Maps]
-    S5 --> S6[6. アプリ<br>Streamlit in Snowflake]
-    S6 <--> S7[7. 書き戻し<br>確定した店の表]
+    S1[1. stage] --> S2[2. Stored Procedure]
+    S2 --> S3[3. AI_CLASSIFY]
+    S3 --> S4[4. External Access<br>Integration]
+    S4 --> S5[5. Marketplace Data]
+    S5 --> S6[6. Streamlit in Snowflake]
   end
   S4 <-->|店名で検索| G[Google Places API]
 ```
@@ -71,51 +70,31 @@ flowchart LR
 手元で行うのは、Takeout の zip から写真を取り出し、iPhone の HEIC 形式を JPEG に変えて stage に上げるところまでです。
 
 画像のような非構造データを分析するときによく使う工程を、すべて Snowflake の機能でまかなっています。
-工程ごとに使った機能は、次の7つです。
+工程ごとに使った機能は、次の6つです。
 
-1. **非構造データの格納：stage とディレクトリテーブル**
-   写真を stage に置き、ディレクトリテーブルでファイルの一覧を SQL から引けるようにします。
-2. **非構造データの加工：Python のストアドプロシージャ**
-   stage の写真を Pillow で読み、AI に渡す大きさに縮小して stage に書き戻します。
-3. **AI による分類：AI_CLASSIFY**
-   stage の画像を `TO_FILE` で渡し、写真に写っている料理を分類します。
-4. **外部 API へのアクセス：外部アクセス統合とシークレット**
-   Snowflake の中から Google Places API を呼び、「行った」の店の位置を調べます。API キーはシークレットに入れます。
-5. **Marketplace のデータ利用：Overture Maps**
-   写真の近くにある飲食店を `ST_DWITHIN` で探します。「行った」に入れていない店にも名前を付けられます。
-6. **アプリ：Streamlit in Snowflake**
-   写真の位置を地図に並べ、点を選ぶとその場所の写真と店名を表示します。
-7. **アプリからの書き戻し：表への MERGE**
-   自動で付いた店名をアプリ上で確定したり選び直したりして、その結果を表に保存します。
+1. **stage**
+   非構造データの格納です。写真を stage に置き、ディレクトリテーブルでファイルの一覧を SQL から引けるようにします。
+2. **Stored Procedure**
+   非構造データの加工です。Python で stage の写真を読み、AI に渡す大きさに縮小して stage に書き戻します。
+3. **AI_CLASSIFY**
+   AI による分類です。stage の画像を `TO_FILE` で渡し、写真に写っている料理を分類します。
+4. **External Access Integration**
+   外部 API へのアクセスです。Snowflake の中から Google Places API を呼び、「行った」の店の位置を調べます。API キーはシークレットに入れます。
+5. **Marketplace Data**
+   Marketplace のデータの利用です。Overture Maps のデータから、写真の近くにある飲食店を `ST_DWITHIN` で探します。「行った」に入れていない店にも名前を付けられます。
+6. **Streamlit in Snowflake**
+   アプリです。写真の位置を地図に並べ、点を選ぶとその場所の写真と店名を表示します。アプリ上で確定した店名は、表に書き戻します。
 
 Snowflake から外へ通信するのは、4番目で Google に店名を送るときだけです。
 写真そのものは Snowflake の外に出しません。
 
 ## 作るときに工夫したところ
 
-作るときに工夫したのは次の4点です。
+作るときに工夫したのは次の3点です。
 
-- AI による分類を2段階に分ける
 - AI に渡す画像を Snowflake の中で縮小する
 - 「行った」リストと Places API の結果を店の ID で突き合わせる
 - 位置だけで店名を決めない
-
-### AI による分類を2段階に分ける
-
-AI_CLASSIFY に一度で21分類をかけるのではなく、2回に分けました。
-1段目では全部の写真に「食べ物か、食べ物以外か」だけを判定させ、2段目では食べ物と判定された写真だけを21分類にかけます。
-
-![2段階で分類する](/images/i430-snowflake-dining-photo-map/kufu_two_stage.png)
-
-2段階にしたのは、1枚あたりの料金が分類の数で大きく変わったからです。
-50枚で試したところ、2択は1枚851トークン、21分類は1枚1,882トークンでした。
-2,547枚で見積もると、全件を21分類にかける場合の約7.8クレジットに対して、2段階では約5.5クレジットになり、約3割減ります。
-
-カテゴリを直して分類し直すときも、2段目だけを流せば済みます。
-実際に一度カテゴリの説明文を直し、食べ物と判定された742枚だけを分類し直しました。
-
-1段目で食べ物以外とされた写真から無作為に90枚を確認したところ、食べ物の見落としは0枚でした。
-21分類のカテゴリそのものは、料理名の一覧を全部どこかのカテゴリに割り当てられるかをスクリプトで確かめた程度で、簡易的に作っています。
 
 ### AI に渡す画像を Snowflake の中で縮小する
 
@@ -147,7 +126,10 @@ Takeout で書き出した「行った」リストには、緯度経度が入っ
 Places API が返す `googleMapsUri` の `?cid=` の値（10進数）と一致したときだけ、同じ店と判定しました。
 
 ![店の ID で突き合わせる](/images/i430-snowflake-dining-photo-map/kufu_cid.png)
+
 360件の「行った」の店のうち、331件で ID が一致しました。
+ID で突き合わせたことで、「行った」の店の正しい位置が分かります。
+その結果、写真と「行った」の店を、同じチェーンの別の支店と取り違えずに紐付けられるようになりました。
 
 ### 位置だけで店名を決めない
 
@@ -172,14 +154,12 @@ Places API が返す `googleMapsUri` の `?cid=` の値（10進数）と一致�
 SQL はそれぞれ要点だけを載せています。
 全部の SQL と手順は、記事の最後に載せたリポジトリにあります。
 
-### アプリを構築する
-
-#### ステップ1: 写真を stage に取り込む
+### ステップ1: stage に写真を取り込む
 
 [AI_CLASSIFY](https://docs.snowflake.com/en/sql-reference/functions/ai_classify) は、`SNOWFLAKE_FULL` で暗号化した内部 stage のファイルを扱えないため、`SNOWFLAKE_SSE` で stage を作ります。
 ディレクトリテーブルを有効にしておくと、stage のファイルを SQL で一覧にできます。
 
-:::details stage を作る SQL
+:::details stage の作成
 
 ```sql
 CREATE STAGE FOOD_PHOTO_MAP.CORE.PHOTOS
@@ -213,11 +193,11 @@ GROUP BY 1;
 
 原寸の写真は約8GB ありますが、AI に渡す縮小版は64MB に収まっています。
 
-#### ステップ2: Python のストアドプロシージャで縮小する
+### ステップ2: Stored Procedure で画像を縮小する
 
 stage の写真を `session.file.get_stream` で読み、縮小して `put_stream` で書き戻します。
 
-:::details 縮小するストアドプロシージャ
+:::details Stored Procedure の作成（画像の縮小）
 
 ```sql
 CREATE OR REPLACE PROCEDURE FOOD_PHOTO_MAP.CORE.RESIZE_FOR_CLASSIFY(PHOTO_IDS ARRAY, OUT_FOLDER STRING)
@@ -249,12 +229,15 @@ $$;
 
 :::
 
-#### ステップ3: AI_CLASSIFY で料理を分類する
+### ステップ3: AI_CLASSIFY で料理を分類する
+
+分類は2段階で行います。
+まず全部の写真を食べ物かどうかの2択で分け、食べ物の写真だけを21分類にかけます。
 
 1段目は、食べ物かどうかの2択です。
 画面やポスターに映った料理は、EXIF では見分けられないため、説明文で「食べ物以外」に入れるよう指示しています。
 
-:::details 1段目の分類を実行する SQL
+:::details AI_CLASSIFY の実行（1段目）
 
 ```sql
 INSERT INTO FOOD_PHOTO_MAP.CORE.PHOTO_LABELS (photo_id, labels, raw_result, error, run_name)
@@ -299,13 +282,14 @@ GROUP BY 1;
 XS のウェアハウスで、2,547枚の判定は1分33秒で終わりました。
 2段目は、この742枚だけに21分類をかけます。
 SQL の形は同じで、カテゴリを21個並べ、`output_mode` を `multi` にしています。
+21分類のカテゴリは、簡易的に作ったものです。
 
-#### ステップ4: Snowflake の中から Places API を呼ぶ
+### ステップ4: External Access Integration で Places API を呼ぶ
 
 外に出られる先を `places.googleapis.com` だけに絞ったネットワークルールを作り、外部アクセス統合に登録します。
 API キーはシークレットに入れ、統合から使えるようにします。
 
-:::details 外部アクセスの設定
+:::details External Access Integration の作成
 
 ```sql
 CREATE NETWORK RULE FOOD_PHOTO_MAP.CORE.GOOGLE_PLACES_RULE
@@ -325,7 +309,7 @@ CREATE EXTERNAL ACCESS INTEGRATION GOOGLE_PLACES_ACCESS
 プロシージャの中では、`_snowflake.get_generic_secret_string` でキーを取り出して Text Search を呼びます。
 返ってきた店のうち、「行った」の ID と CID が一致したものだけを採用します。
 
-:::details Places API を呼ぶストアドプロシージャ
+:::details Stored Procedure の作成（Places API の呼び出し）
 
 ```sql
 CREATE OR REPLACE PROCEDURE FOOD_PHOTO_MAP.CORE.FETCH_VISITED_GEO(MAX_CALLS INT)
@@ -380,12 +364,12 @@ FROM FOOD_PHOTO_MAP.CORE.VISITED_GEO;
 +-------+-----------+--------+
 ```
 
-#### ステップ5: Overture Maps で近くの飲食店を探す
+### ステップ5: Marketplace Data で近くの飲食店を探す
 
 Marketplace で Overture Maps の Places のデータを取得すると、`OVERTURE_MAPS_PLACES` というデータベースとして使えます。
 写真ごとに、200m 以内にある場所を `ST_DWITHIN` で集めます。
 
-:::details 近くの店を集める SQL
+:::details Marketplace Data の参照（近くの店を集める）
 
 ```sql
 CREATE OR REPLACE TABLE FOOD_PHOTO_MAP.CORE.STORE_CANDIDATES AS
@@ -428,7 +412,7 @@ GROUP BY 1 ORDER BY 2 DESC;
 `auto_visited_geo` は範囲内に「行った」の店が1軒だけあった写真、`visited_ambiguous` は2軒以上あって決めきれなかった写真です。
 `confirmed` は、アプリ上で私が OK を押した写真です。
 
-#### ステップ6: Streamlit in Snowflake で地図にする
+### ステップ6: Streamlit in Snowflake で地図にする
 
 地図は pydeck の `ScatterplotLayer` で描きます。
 `st.pydeck_chart` に `on_select="rerun"` を渡すと、選んだ点をアプリ側で受け取れます。
@@ -442,7 +426,7 @@ deck = pdk.Deck(
 event = st.pydeck_chart(deck, on_select="rerun", selection_mode="single-object", key="map", height=560)
 ```
 
-#### ステップ7: アプリから確定した店を書き戻す
+### ステップ7: Streamlit in Snowflake から確定した店を書き戻す
 
 OK を押した店は、`MERGE` で表に保存します。
 表示用のビューでは、この表にある店を自動で付けた店より優先します。
@@ -491,9 +475,8 @@ session.sql("""
 
 ## 注意点
 
-### Places API で取った緯度経度は30日までしか保存できない
-
-Places API で取得した内容は、そのままずっと保存してよいわけではありません。
+Places API で取った緯度経度は、30日までしか保存できません。
+Places API で取得した内容は、そのままずっと保存してよいわけではないためです。
 [Places API のポリシー](https://developers.google.com/maps/documentation/places/web-service/policies)では、place ID は期限なく保存できますが、緯度経度は30日までの一時保存に限られています。
 Google が返した店名や住所は、保存してよい例外に入っていません。
 
@@ -523,10 +506,5 @@ https://github.com/GTK0326/snowflake-food-photo-map-public
 
 ## 参考リンク
 
-- [Directory tables](https://docs.snowflake.com/en/user-guide/data-load-dirtables)
-- [Writing stored procedures with SQL and Python](https://docs.snowflake.com/en/developer-guide/stored-procedure/python/procedure-python-overview)
-- [AI_CLASSIFY](https://docs.snowflake.com/en/sql-reference/functions/ai_classify)
-- [TO_FILE](https://docs.snowflake.com/en/sql-reference/functions/to_file)
-- [External network access overview](https://docs.snowflake.com/en/developer-guide/external-network-access/external-network-access-overview)
-- [ST_DWITHIN](https://docs.snowflake.com/en/sql-reference/functions/st_dwithin)
+- [Places API のポリシー](https://developers.google.com/maps/documentation/places/web-service/policies)
 - [About Streamlit in Snowflake](https://docs.snowflake.com/en/developer-guide/streamlit/about-streamlit)
