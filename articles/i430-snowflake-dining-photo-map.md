@@ -19,6 +19,11 @@ published: false
 
 ![](/images/i430-snowflake-dining-photo-map/cover.png)
 
+作ったアプリの画面です。
+外食の写真が、撮った場所に合わせて地図の上に並びます。
+
+![作ったアプリの画面](/images/i430-snowflake-dining-photo-map/map_overview.png)
+
 ## やってみたかったこと
 
 私は外食すると、料理を iPhone で撮ることが多いです。
