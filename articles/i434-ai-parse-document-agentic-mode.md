@@ -3,7 +3,8 @@ title: "新機能AGENTICモードで、PDFのグラフが読めるようにな�
 emoji: "📊"
 type: "tech"
 topics: ["snowflake", "cortex", "aisql", "pdf", "rag"]
-published: false
+published: true
+published_at: 2026-12-06 00:05
 ---
 
 ## この記事で分かること
