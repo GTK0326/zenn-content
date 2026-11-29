@@ -83,7 +83,7 @@ Snowflake の新機能は Oregon など一部リージョンから先行展開�
 | マルチクラスタ WH | × | ○ | ○ |
 | マテリアライズドビュー | × | ○ | ○ |
 | Dynamic Data Masking | × | ○ | ○ |
-| Row Access Policy | ○ | ○ | ○ |
+| Row Access Policy | × | ○ | ○ |
 | Tri-Secret Secure（顧客管理 KMS） | × | × | ○ |
 | Cortex / AI 機能 | ○ | ○ | ○ |
 | Snowflake CLI / CoCo | ○ | ○ | ○ |
@@ -167,7 +167,7 @@ ALTER ACCOUNT SET STATEMENT_TIMEOUT_IN_SECONDS = 3600;
 
 | 設定 | 値 | 理由 |
 |------|------|------|
-| `GENERATION` | `1`（Gen1） | Gen2 → Gen1 でクレジット消費を削減 |
+| `GENERATION` | `'1'`（Gen1） | Gen2 → Gen1 でクレジット消費を削減 |
 | `ENABLE_QUERY_ACCELERATION` | `FALSE` | デフォルト有効のため、Gen1 では不要なクレジット消費を防ぐために明示的に無効化 |
 | `WAREHOUSE_SIZE` | `X-SMALL` | 個人検証では最小サイズで十分 |
 | `AUTO_SUSPEND` | `60` 秒 | アイドル 1 分で自動停止 |
@@ -178,7 +178,7 @@ ALTER ACCOUNT SET STATEMENT_TIMEOUT_IN_SECONDS = 3600;
 USE ROLE SYSADMIN;
 
 ALTER WAREHOUSE COMPUTE_WH SET
-    GENERATION                = 1
+    GENERATION                = '1'
     ENABLE_QUERY_ACCELERATION = FALSE
     AUTO_SUSPEND              = 60
     AUTO_RESUME               = TRUE;
