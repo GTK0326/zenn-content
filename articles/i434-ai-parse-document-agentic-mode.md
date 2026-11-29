@@ -10,7 +10,7 @@ published: false
 
 2026年10月に AI_PARSE_DOCUMENT へ追加された AGENTIC モード（Public Preview）を、既存の OCR・LAYOUT モードと比べた記事です。同じ PDF を 3 つのモードで解析し、その結果だけを根拠に同じ質問に答えさせました。資料を丸ごとテキストとデータに変換しておき、後から質問する使い方を想定しています。
 
-結論から書くと、本文に書かれた情報は 3 モードとも答えられました。グラフの中にしかない数値に答えられたのは AGENTIC だけで、取り出した値はそのまま SQL で集計できました。
+結論から書くと、グラフの中にしかない数値に答えられたのは AGENTIC だけでした。取り出した値は、そのまま SQL で集計できました。
 
 公式リリースノート: [Snowflake Documentation](https://docs.snowflake.com/en/release-notes/2026/other/2026-10-28-ai-parse-document-agentic-mode-preview)
 
@@ -25,18 +25,27 @@ published: false
 
 事業レポートや決算説明資料では、本文に「売上の推移は図1のとおりです」とだけ書き、肝心の数値はグラフに任せることがよくあります。こうした資料を AI_PARSE_DOCUMENT で読み込んで RAG や検索に使うと、本文は拾えても、グラフの中身は質問の根拠になりません。
 
-これまでのモードでは、グラフは次のように扱われていました。
+これまでのモードでは、グラフは次のように返っていました。
 
 - **OCR**
-  グラフの中の文字も拾います。ただし「160 東日本 162 150 140 西日本 135 131」のような数字の並びになり、どの値がどの系列のどの項目かは失われます。
+  グラフの中の文字を、上から順に並べて返します。どの値がどの系列のどの項目かは分かりません。
+  ```
+  160 東日本 162
+  150
+  140 西日本 135 131
+  ```
 - **LAYOUT**
-  本文の構造は Markdown で残ります。グラフは `![img-0.jpeg](img-0.jpeg)` という参照とタイトルだけになります。
+  グラフは画像への参照とタイトルだけになり、中の数値は返りません。
+  ```
+  ![img-0.jpeg](img-0.jpeg)
+  図1 地域別 四半期売上
+  ```
 
 グラフの中身まで使いたければ、PDF から画像を取り出し、1 枚ずつマルチモーダルの LLM に渡して読ませる処理を自分で組む必要がありました。グラフか表か図かで聞き方も変わるので、仕組みはすぐに複雑になります。
 
 ## AGENTIC モードは、図の種類を見分けて中身をデータにする
 
-AGENTIC モードは、`{'mode': 'AGENTIC'}` を指定するだけで使えます。[公式ドキュメント](https://docs.snowflake.com/en/user-guide/snowflake-cortex/parse-document)によると、文書の中の画像を見分けて種類を判定し、種類に合った処理を選んで実行します。
+AGENTIC モードは、`{'mode': 'AGENTIC'}` を指定するだけで使えます。[公式ドキュメント](https://docs.snowflake.com/en/user-guide/snowflake-cortex/parse-document)によると、文書の中の画像ごとに種類を見分け、種類に合った読み方で中身を取り出します。
 
 ```sql
 AI_PARSE_DOCUMENT(
@@ -45,33 +54,15 @@ AI_PARSE_DOCUMENT(
 )
 ```
 
-戻り値には LAYOUT と同じ本文に加えて、画像ごとの `results` が入ります。中身は次の 3 つです。
+戻り値には、LAYOUT と同じ本文に加えて、画像ごとの種類（`image_type`）・要約（`summary`）・中身のデータ（`details`）が入ります。グラフなら、`details` に系列ごとの値が入ります。
 
-- **image_type**
-  画像の種類です。chart・table・diagram・screenshot・infographic など 8 種類のどれかが入ります。
-- **summary**
-  画像の内容を短くまとめた文章です。
-- **details**
-  種類ごとに決まった形の構造化データです。グラフなら系列ごとの値と軸、表なら列と行、図なら部品とそのつながりが入ります。
+## 同じグラフが、数字の並びから系列と値の組になる
 
-### 3 つのモードの使い分け
-
-今回の検証から、3 つのモードは次のように使い分けられると考えています。
-
-- **OCR**
-  本文の文字だけが要る資料に使います。1,000 ページあたりのクレジットは 3 モードで一番少なく済みます。
-- **LAYOUT**
-  見出しや表の構造を残したい資料に使います。埋め込み画像そのもの（base64）を取り出せるのも LAYOUT だけです。
-- **AGENTIC**
-  グラフや図に大事な情報が入っている資料に使います。図の中身が `details` として返ります。
-
-## 同じグラフが、数字の並びから対応つきのデータになる
-
-違いが一番分かりやすいのは、棒グラフ（図1）の返り方です。下は今回の資料に入れた図1で、棒の上に値を書いています。
+違いが一番分かりやすいのは、棒グラフ（図1）の返り方です。下は検証用に作った資料の図1で、棒の上に値を書いています。
 
 ![](/images/i434-ai-parse-document-agentic-mode/chart_bar.png)
 
-Before（OCR）では、グラフの中の文字が上から順に並びます。162 という値はありますが、それが東日本の Q3 だとは分かりません。下はステップ2 の実行結果の抜粋です。
+OCR の結果には 162 という値がありますが、それが東日本の Q3 だとは分かりません。
 
 ```
 160 東日本 162
@@ -79,7 +70,7 @@ Before（OCR）では、グラフの中の文字が上から順に並びます�
 140 西日本 135 131
 ```
 
-After（AGENTIC）では、同じグラフが系列・ラベル・値の組になって返ります。下は東日本の系列から Q3 の点を抜き出したものです。
+AGENTIC では、同じグラフが系列・ラベル・値の組になって返ります。下は東日本の系列から Q3 の点を抜き出したものです。
 
 ```json
 {
@@ -98,7 +89,7 @@ After（AGENTIC）では、同じグラフが系列・ラベル・値の組に�
 
 ## 実際に動かしてみよう
 
-検証用の PDF を 3 つのモードで解析し、出力の違いを確かめます。そのうえで、本文にある情報と図にしかない情報について同じ質問を投げ、答えられるモードを比べます。最後に、AGENTIC が返したグラフの値をテーブルに展開して集計します。
+検証用の PDF を 3 つのモードで解析し、文書全体と図1 の返り方を比べます。そのうえで図にしかない情報を質問し、最後に AGENTIC が返したグラフの値を SQL で集計します。
 
 ### 検証用の資料
 
@@ -131,9 +122,11 @@ PUT 'file://<ダウンロードした場所>/sample_report.pdf' @AI_PARSE_DEMO.P
 ```
 :::
 
-### ステップ1: 同じ PDF を 3 つのモードで解析する
+### ステップ1: 3 つのモードで解析し、文書全体の返り方を比べる
 
 **期待する結果**: 3 モードとも 2 ページとして解析される。画像ごとの結果（`images`）が返るのは AGENTIC だけ。
+
+同じ PDF を 3 つのモードで解析し、結果をテーブルに保存します。以降のステップは、このテーブルを使います。
 
 ```sql
 CREATE OR REPLACE TABLE AI_PARSE_DEMO.PUBLIC.PARSED AS
@@ -145,13 +138,19 @@ SELECT 'LAYOUT',
 UNION ALL
 SELECT 'AGENTIC',
        AI_PARSE_DOCUMENT(TO_FILE('@AI_PARSE_DEMO.PUBLIC.DOCS', 'sample_report.pdf'), {'mode': 'AGENTIC'});
+```
 
+モードごとに、ページ数と `images` の件数を確かめます。
+
+:::details 確認に使った SQL
+```sql
 SELECT MODE,
        R:metadata:pageCount::INT  AS PAGES,
        ARRAY_SIZE(R:images)       AS IMAGES
 FROM AI_PARSE_DEMO.PUBLIC.PARSED
 ORDER BY DECODE(MODE, 'OCR', 1, 'LAYOUT', 2, 'AGENTIC', 3);
 ```
+:::
 
 実行結果:
 ```
@@ -166,19 +165,35 @@ ORDER BY DECODE(MODE, 'OCR', 1, 'LAYOUT', 2, 'AGENTIC', 3);
 
 **判定**: 期待どおりです。AGENTIC だけが、図1〜図3 の 3 枚分の結果を返しました。
 
-### ステップ2: 図の返り方を比べる
+### ステップ2: 3 つのモードで、図1（棒グラフ）の返り方を比べる
 
 **期待する結果**: OCR は図1 の文字を数字の並びで返す。LAYOUT は図1 を画像の参照とタイトルだけで返す。AGENTIC は図1 を系列ごとの値として返す。
 
-OCR と LAYOUT の本文から、図1 にあたる部分を取り出します。
+ステップ1 で保存した結果から、図1 にあたる部分をモードごとに取り出しました。
 
+:::details 取り出しに使った SQL
 ```sql
 SELECT REGEXP_SUBSTR(R:content::STRING, '図1 地域別[\\s\\S]*?Q1 Q2 Q3 Q4') AS FIG1_OCR
 FROM AI_PARSE_DEMO.PUBLIC.PARSED
 WHERE MODE = 'OCR';
 ```
 
-実行結果:
+```sql
+SELECT REGEXP_SUBSTR(R:content::STRING, '!\\[img-0[^\\n]*\\n[^\\n]*') AS FIG1_LAYOUT
+FROM AI_PARSE_DEMO.PUBLIC.PARSED
+WHERE MODE = 'LAYOUT';
+```
+
+```sql
+SELECT img.value:results:image_type::STRING AS IMAGE_TYPE,
+       img.value:results:details:series[0]  AS FIRST_SERIES
+FROM AI_PARSE_DEMO.PUBLIC.PARSED,
+     LATERAL FLATTEN(input => R:images) img
+WHERE MODE = 'AGENTIC' AND img.value:id::STRING = 'img-0.jpeg';
+```
+:::
+
+OCR の実行結果:
 ```
 +-----------------------+
 | FIG1_OCR              |
@@ -199,13 +214,7 @@ WHERE MODE = 'OCR';
 +-----------------------+
 ```
 
-```sql
-SELECT REGEXP_SUBSTR(R:content::STRING, '!\\[img-0[^\\n]*\\n[^\\n]*') AS FIG1_LAYOUT
-FROM AI_PARSE_DEMO.PUBLIC.PARSED
-WHERE MODE = 'LAYOUT';
-```
-
-実行結果:
+LAYOUT の実行結果:
 ```
 +---------------------------+
 | FIG1_LAYOUT               |
@@ -215,17 +224,7 @@ WHERE MODE = 'LAYOUT';
 +---------------------------+
 ```
 
-AGENTIC は、図1 の結果を `images` から取り出します。
-
-```sql
-SELECT img.value:results:image_type::STRING AS IMAGE_TYPE,
-       img.value:results:details:series[0]  AS FIRST_SERIES
-FROM AI_PARSE_DEMO.PUBLIC.PARSED,
-     LATERAL FLATTEN(input => R:images) img
-WHERE MODE = 'AGENTIC' AND img.value:id::STRING = 'img-0.jpeg';
-```
-
-実行結果（`FIRST_SERIES` の中身）:
+AGENTIC の実行結果（東日本の系列）:
 ```json
 {
   "name": "東日本",
@@ -259,31 +258,26 @@ WHERE MODE = 'AGENTIC' AND img.value:id::STRING = 'img-0.jpeg';
 }
 ```
 
-承認フロー（図3）は、`image_type` が `diagram` として返りました。`details` の `purpose` には、部長承認が 50 万円以上の場合だけ必要だという条件まで入っています。`summary` や `purpose` の文章は英語で返り、系列名やラベルは資料の日本語のままでした。
+**判定**: 期待どおりです。AGENTIC が返した東日本の 4 つの値は、すべて資料と一致しました。
 
-```sql
-SELECT img.value:results:image_type::STRING  AS IMAGE_TYPE,
-       img.value:results:details:purpose::STRING AS PURPOSE
-FROM AI_PARSE_DEMO.PUBLIC.PARSED,
-     LATERAL FLATTEN(input => R:images) img
-WHERE MODE = 'AGENTIC' AND img.value:id::STRING = 'img-2.jpeg';
-```
+なお、図1 以外の図も AGENTIC は読んでいます。承認フロー（図3）は、`image_type` が `diagram` として返りました。`details` の `purpose` には、部長承認が 50 万円以上の場合だけ必要だという条件まで入っています。
 
-実行結果:
+`summary` や `purpose` の文章は英語で返り、系列名やラベルは資料の日本語のままでした。
+
 ```
 IMAGE_TYPE: diagram
 PURPOSE:    To illustrate the step-by-step approval and payment workflow, highlighting that Department Manager approval is only required for amounts of 500,000 yen or more.
 ```
 
-**判定**: 期待どおりです。AGENTIC が返した東日本の 4 つの値は、すべて資料と一致しました。
+### ステップ3: 図にしかない情報について、同じ質問を投げる
 
-### ステップ3: 同じ質問を投げて、答えられるモードを比べる
+**期待する結果**: グラフにしかない情報の 2 問（F1・F2）は、AGENTIC だけが答えられる。
 
-**期待する結果**: 本文にある情報の 3 問（T1〜T3）は、3 モードとも答えられる。グラフにしかない情報の 2 問（F1・F2）は、AGENTIC だけが答えられる。
-
-質問を 6 つ用意し、各モードの解析結果だけを根拠に AI_COMPLETE で答えさせます。解析結果は `TO_VARCHAR` でそのまま渡しているので、AGENTIC では画像ごとの結果も根拠に含まれます。
+図にしかない情報について 3 つの質問を用意し、各モードの解析結果だけを根拠に AI_COMPLETE で答えさせます。解析結果は `TO_VARCHAR` でそのまま渡しているので、AGENTIC では画像ごとの結果も根拠に含まれます。
 
 :::details 質問テーブルの作成
+本文にある情報を聞く 3 問（T1〜T3）も入れています。この 3 問は、3 モードとも正しく答えました。
+
 ```sql
 CREATE OR REPLACE TABLE AI_PARSE_DEMO.PUBLIC.QUESTIONS (QID STRING, SOURCE STRING, Q STRING) AS
 SELECT * FROM VALUES
@@ -309,37 +303,14 @@ FROM AI_PARSE_DEMO.PUBLIC.PARSED p
 CROSS JOIN AI_PARSE_DEMO.PUBLIC.QUESTIONS q;
 ```
 
-まず、本文にある情報の 3 問です。
-
-```sql
-SELECT QID, MODE, ANSWER
-FROM AI_PARSE_DEMO.PUBLIC.ANSWERS
-WHERE SOURCE = '本文'
-ORDER BY DECODE(MODE, 'OCR', 1, 'LAYOUT', 2, 'AGENTIC', 3), QID;
-```
-
-実行結果:
-```
-QID | MODE    | ANSWER
-T1  | OCR     | 2025年度の全社売上は1,001百万円で、前年度から8%増えました。
-T2  | OCR     | 新規顧客数は年間2,340社でした。
-T3  | OCR     | 経費精算は、毎月25日までに申請する必要があります。
-T1  | LAYOUT  | 2025年度の全社売上は1,001百万円で、前年度から8%増えました。
-T2  | LAYOUT  | 新規顧客数は年間2,340社でした。
-T3  | LAYOUT  | 経費精算は、毎月25日までに申請する必要があります。
-T1  | AGENTIC | 2025年度の全社売上は1,001百万円で、前年度から8%増えました。
-T2  | AGENTIC | 資料によると、新規顧客数は年間2,340社でした。
-T3  | AGENTIC | 経費精算は、毎月25日までに申請する必要があります。
-```
-
-次に、図にしかない情報の 3 問です。
-
+:::details 結果の取り出しに使った SQL
 ```sql
 SELECT QID, MODE, ANSWER
 FROM AI_PARSE_DEMO.PUBLIC.ANSWERS
 WHERE SOURCE LIKE '図%'
 ORDER BY DECODE(MODE, 'OCR', 1, 'LAYOUT', 2, 'AGENTIC', 3), QID;
 ```
+:::
 
 実行結果:
 ```
@@ -355,15 +326,15 @@ F2  | AGENTIC | 解約率が最も高かったのは8月で、値は約4.8%で�
 F3  | AGENTIC | 30万円の経費精算では、部長承認は「50万円以上のみ」必要なため、不要です。承認フローは、申請者 → 課長承認 → 経理チェック → 部長承認（50万円以上のみ）→ 支払の順です。
 ```
 
-**判定**: 期待どおりです。本文の 3 問は 3 モードとも正しく答え、グラフの 2 問（F1・F2）に答えられたのは AGENTIC だけでした。AGENTIC は図の 3 問すべてに正しく答えています。
+**判定**: 期待どおりです。グラフの 2 問（F1・F2）に答えられたのは AGENTIC だけで、AGENTIC は図の 3 問すべてに正しく答えました。
 
-文字だけで成り立つ承認フロー（F3）は、画像の文字を拾う OCR でも答えられました。LAYOUT は図の 3 問すべてに「分からない」と答えています。
+文字だけで成り立つ承認フロー（F3）は、OCR でも答えられました。LAYOUT は 3 問すべて「分からない」でした。
 
-### ステップ4: グラフの値をテーブルに展開して集計する
+### ステップ4: AGENTIC が返したグラフの値を、テーブルに展開して集計する
 
 **期待する結果**: 棒グラフの 8 点と折れ線グラフの 12 点が、1 行 1 データ点のテーブルになる。棒グラフの合計は、本文の全社売上（1,001百万円）と一致する。
 
-`images` → `series` → `points` の順に `LATERAL FLATTEN` で展開します。
+`images` を返すのは AGENTIC だけなので（ステップ1）、このステップは AGENTIC の結果だけを使います。`images` → `series` → `points` の順に `LATERAL FLATTEN` で展開します。
 
 ```sql
 CREATE OR REPLACE TABLE AI_PARSE_DEMO.PUBLIC.CHART_POINTS AS
@@ -425,17 +396,10 @@ ORDER BY CHART_TYPE, PRECISION;
 
 値が書かれた棒グラフは 8 点すべて `exact` でした。値の無い折れ線グラフは、目盛りから読んだ点が `estimated` になり、`value_range` に幅が付きます。今回は 12 点すべてが資料の値と一致しました。
 
-## 使う前に知っておきたい 3 つのこと
+## 使う前に知っておきたい 2 つのこと
 
-- **戻り値は `OBJECT` で、`PARSE_JSON` で囲むとエラーになる**
-  ユーザーガイドの例は `PARSE_JSON(AI_PARSE_DOCUMENT(...))` の形ですが、そのまま実行すると次のエラーになりました。
-  ```
-  001044 (42P13): SQL compilation error: error line 1 at position 7
-  Invalid argument types for function 'PARSE_JSON': (OBJECT)
-  ```
-  `TYPEOF` で確かめると、3 モードとも戻り値は `OBJECT` でした。`PARSE_JSON` を外せば、`R:images` のようにそのままフィールドを参照できます。
-- **AGENTIC の単価は、LAYOUT の約 2.2 倍、OCR の約 12 倍**
-  `SNOWFLAKE.ACCOUNT_USAGE.CORTEX_AI_FUNCTIONS_USAGE_HISTORY` では、`MODEL_NAME` にモード名、`METRICS` に入力ページ数が入ります。今回の呼び出しから計算した 1,000 ページあたりのクレジットは、どの呼び出しでも一定でした。
+- **コスト: AGENTIC は LAYOUT の約 2.2 倍、OCR の約 12 倍**
+  `SNOWFLAKE.ACCOUNT_USAGE.CORTEX_AI_FUNCTIONS_USAGE_HISTORY` で、モードごとの消費クレジットを確かめました。1,000 ページあたりのクレジットは、どの呼び出しでも一定でした。
   ```
   +--------------------------------------------------------+
   | MODE    | PAGES | CREDITS     | CREDITS_PER_1000_PAGES |
@@ -446,24 +410,13 @@ ORDER BY CHART_TYPE, PRECISION;
   +--------------------------------------------------------+
   ```
   図の中身が要る資料にだけ AGENTIC を使うと、費用を抑えられます。
-- **系列名は実行ごとに変わることがある**
-  同じ PDF を解析しても、折れ線グラフの系列名が「解約率」で返る回と「解約率 (Cancellation Rate)」で返る回がありました。値は同じでした。系列名で結合や絞り込みをするなら、名前の完全一致に頼らない作りにしておくと安全です。
-
-:::details 消費クレジットの確認に使った SQL
-```sql
-SELECT u.MODEL_NAME                                          AS MODE,
-       SUM(m.value:value::NUMBER)                            AS PAGES,
-       SUM(u.CREDITS)                                        AS CREDITS,
-       ROUND(SUM(u.CREDITS) / SUM(m.value:value::NUMBER) * 1000, 2) AS CREDITS_PER_1000_PAGES
-FROM SNOWFLAKE.ACCOUNT_USAGE.CORTEX_AI_FUNCTIONS_USAGE_HISTORY u,
-     LATERAL FLATTEN(input => u.METRICS) m
-WHERE u.FUNCTION_NAME = 'AI_PARSE_DOCUMENT'
-  AND m.value:key:unit::STRING = 'pages'
-  AND u.START_TIME >= DATEADD(day, -1, CURRENT_TIMESTAMP())
-GROUP BY u.MODEL_NAME
-ORDER BY CREDITS_PER_1000_PAGES;
-```
-:::
+- **戻り値は `OBJECT` で、`PARSE_JSON` で囲むとエラーになる**
+  ユーザーガイドの例は `PARSE_JSON(AI_PARSE_DOCUMENT(...))` の形ですが、そのまま実行すると次のエラーになりました。
+  ```
+  001044 (42P13): SQL compilation error: error line 1 at position 7
+  Invalid argument types for function 'PARSE_JSON': (OBJECT)
+  ```
+  `TYPEOF` で確かめると、3 モードとも戻り値は `OBJECT` でした。`PARSE_JSON` を外せば、`R:images` のようにそのままフィールドを参照できます。
 
 ## 検証コード
 
@@ -474,6 +427,8 @@ ORDER BY CREDITS_PER_1000_PAGES;
 ## まとめ
 
 これまでのモードでは、グラフの中の数値は数字の並びになるか、画像の参照として残るだけでした。AGENTIC モードでは、同じ PDF から図の中身が系列・ラベル・値の組で返り、グラフにしかない情報にも答えられるようになりました。取り出した値はそのまま SQL で集計でき、本文の数値との答え合わせにも使えます。
+
+3 つのモードは、資料の中身で使い分けられます。本文の文字だけが要るなら一番安い OCR、見出しや表の構造を残したいなら LAYOUT、グラフや図に大事な情報が入っているなら AGENTIC です。
 
 ## 参考リンク
 
