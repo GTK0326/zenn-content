@@ -1,5 +1,5 @@
 ---
-title: "写真の取り込みからアプリまでSnowflakeで完結——外食の記録をAIで分類して地図で振り返る"
+title: "非構造データの取り込みからアプリまでSnowflakeで完結——外食の記録をAIで分類して地図で振り返る"
 emoji: "🍜"
 type: "tech"
 topics: ["snowflake", "cortex", "streamlit", "googlemaps", "python"]
