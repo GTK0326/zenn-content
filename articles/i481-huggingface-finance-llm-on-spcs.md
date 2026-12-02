@@ -131,11 +131,7 @@ model = huggingface.TransformersPipeline(
 mv = reg.log_model(model, model_name="QWEN_OPEN_FINANCE_R_8B", version_name="V1")
 ```
 
-登録は約 13 分で終わりました。
-
-外部アクセス統合は作っていません。この方式には外部アクセス統合を渡す引数がなく、作らなくても Hugging Face から取得できました。[公式ドキュメント](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)で外部アクセス統合が必要とされるのは、ノートブックの中でモデルをダウンロードする場合です。
-
-登録されたモデルの関数を確認します。
+登録は約 13 分で終わりました。登録されたモデルの関数を確認します。
 
 ```sql
 SHOW FUNCTIONS IN MODEL HF_FIN_DB.DEMO.QWEN_OPEN_FINANCE_R_8B VERSION V1;
@@ -254,8 +250,6 @@ vLLM は起動時に、モデルの最大コンテキスト長（このモデル
 
 `--max-model-len=16384` を渡すと、再起動なしで READY になりました。長いコンテキストに対応したモデルを小さい GPU で動かすときは、同じことが起こりえます。
 
-推論コンテナが起動に失敗していても、推論を呼んだ側に返るのは `395004 (55000): Service QWEN_FIN_SVC not reachable: no service hosts found.` だけです。原因は `SYSTEM$GET_SERVICE_LOGS` でコンテナのログを見て確認します。
-
 ### 生成の設定は、DataFrame の列ではなく params で渡す
 
 最初は `max_completion_tokens` などを、メッセージと同じ DataFrame の列として渡していました。エラーにはなりませんでしたが、3 件とも `completion_tokens` が 250 で止まり、回答は思考部分の途中で切れていました。
@@ -268,7 +262,7 @@ vLLM は起動時に、モデルの最大コンテキスト長（このモデル
 
 Hugging Face の金融特化モデルを、`log_model` と `create_service` の 2 つのコマンドで Snowflake の中にデプロイし、推論結果をテーブルに書き戻せました。GPU の環境、イメージ、Snowflake とのつなぎ込みは、どれも自分で用意していません。
 
-提供モデルに無い分野特化のモデルを、データのそばで動かしたいときに使える手順です。詳しい仕様は、[Hugging Face pipeline の公式ドキュメント](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)をご確認ください。
+提供モデルに無い分野特化のモデルを、データのそばで動かしたいときに使える手順です。詳しい仕様は、[Snowflake 公式ドキュメントの「Hugging Face pipeline」](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)をご確認ください。
 
 ## 検証コード
 
