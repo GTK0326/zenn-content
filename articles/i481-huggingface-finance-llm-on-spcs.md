@@ -69,9 +69,13 @@ Snowflake の中で動かすなら、Snowpark Container Services（SPCS）を使
 
 ## Snowflake の外に作るものがなくなる
 
-Snowflake の外で動かす構成と今回の構成を並べると、次のようになります。
+Snowflake の外で推論環境を作る場合の構成は、たとえば次のようになります。
 
-![](/images/i481-huggingface-finance-llm-on-spcs/architecture.png)
+![Snowflake の外で推論環境を作る場合の構成例](/images/i481-huggingface-finance-llm-on-spcs/arch_outside.png)
+
+今回の構成は次のとおりです。
+
+![Snowflake の中で動かす今回の構成](/images/i481-huggingface-finance-llm-on-spcs/arch_inside.png)
 
 外で動かす構成では、GPU の環境、イメージのレジストリ、モデルの保管場所を別に持ちます。さらに、Snowflake とデータを受け渡す経路と認証を作り、運用し続ける必要があります。
 
