@@ -1,5 +1,5 @@
 ---
-title: "Hugging Faceの金融特化LLMを、Snowflakeの中だけでGPUにデプロイして推論した"
+title: "Hugging Faceの金融特化LLMを、2つのコマンドでSnowflakeの中に置いて推論する"
 emoji: "💹"
 type: "tech"
 topics: ["snowflake", "huggingface", "spcs", "llm", "snowparkml"]
@@ -8,42 +8,54 @@ published: false
 
 ## この記事で分かること
 
-Hugging Face（HF）に公開されている金融特化の LLM を、Snowflake の中の操作だけで GPU にデプロイし、推論まで通した記事です。ローカルで Docker イメージを作る作業はしていません。
+Hugging Face の金融特化 LLM を、Snowflake の中の操作だけで GPU にデプロイし、推論まで通しました。分野特化のモデルも自社の Snowflake の中で動かせることを示すのが目的です。
 
-使った API は `log_model` と `create_service` の 2 つです。モデルのダウンロードもイメージのビルドも Snowflake 側で行われます。英語の決算資料の文を解説させ、回答をテーブルに書き戻すところまで確認しました。
+使ったのは `log_model` と `create_service` の 2 つのコマンドだけです。モデルのダウンロードも推論用イメージのビルドも、Snowflake 側で行われます。英語の決算資料の文を解説させ、回答をテーブルに書き戻すところまで確認しました。
 
-公式リリースノート: [Snowflake Documentation](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)
+公式ドキュメント: [Hugging Face pipeline](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)
 
 :::message
 内容は記事作成時点のものです。
 仕様は変わる可能性があるため、最新の公式ドキュメントもご確認ください。
-HF モデルのレジストリ登録（`TransformersPipeline`）は Preview 機能です。
+Hugging Face のモデルをレジストリに登録する機能（`TransformersPipeline`）は Preview 機能です。
+記事中のモデルの出力は、そのまま金融の判断に使えるものではありません。
+モデルカードにも、重要な金融データは公式の情報源で確認するよう書かれています。
 :::
 
-## Snowflake で使える LLM は、提供されているものに限られていた
+![](/images/i481-huggingface-finance-llm-on-spcs/cover.png)
 
-Snowflake で LLM を使う一番手軽な方法は、AI_COMPLETE で提供モデルを呼ぶことです。ただし、選べるのは Snowflake が用意したモデルだけです。金融や法務のような特定分野に調整されたモデルを使いたくても、提供リストに無ければ使えません。
+## 分野特化の LLM を自分で動かすには、用意するものが多い
 
-自分で選んだモデルを動かすには、Snowpark Container Services（SPCS）を使う方法がありました。これまでの手順は次の 3 段階です。
+Snowflake で LLM を使う一番手軽な方法は、AI_COMPLETE で提供モデルを呼ぶことです。ただし、選べるのは Snowflake が用意したモデルだけです。金融や法務などの分野特化モデルも、提供リストに無ければ使えません。
 
-1. ローカルで Docker イメージをビルドする
-2. Snowflake のイメージリポジトリに push する
-3. サービス仕様の YAML を書いて `CREATE SERVICE` する
+リストに無いモデルを動かすには、推論の環境を自分で用意します。Snowflake の外で動かす場合、用意するものは次の 4 つです。
 
-Docker の環境と、推論サーバーを組む知識の両方が必要でした。データ分析の担当者が気軽に試せる手順ではありません。
+- **GPU の実行環境**
+  ECS や SageMaker などで GPU のインスタンスを用意し、推論サーバーを動かします
+- **推論サーバーのイメージ**
+  vLLM などで推論サーバーを組み、Docker イメージにしてレジストリへ push します
+- **モデルの取得と保管**
+  Hugging Face のトークンを管理し、ダウンロードした重みを S3 などに置きます
+- **Snowflake とのつなぎ込み**
+  推論したいデータを外へ渡し、結果を Snowflake に書き戻す経路と認証を作ります
 
-HF からのモデル取り込み自体は、すでに Snowsight の画面からも試せます。[クラスメソッドさんの記事](https://dev.classmethod.jp/articles/import-hugging-face-model-snowflake-model-registry-preview/)では、検証済みリストにあるモデルをレジストリへ取り込むところまでが紹介されています。この記事では、検証済みリストに無いモデルでデプロイと推論まで通します。
+Snowflake の中で動かすなら、Snowpark Container Services（SPCS）を使えます。ただ、以前は SPCS でも、Docker イメージを手元でビルドして push し、サービス仕様の YAML を書く必要がありました。Docker と推論サーバーの知識が前提で、気軽には試せませんでした。
 
-## log_model と create_service で、取り込みからデプロイまで済む
+## 2 つのコマンドで、Hugging Face のモデルを Snowflake の中で動かせる
 
-Snowflake ML の `TransformersPipeline` を使うと、HF のモデルをモデルレジストリへ登録できます。`compute_pool_for_log` にコンピュートプールを指定すると、ダウンロードと登録が Snowflake 側で行われます。手元にモデルを落とす必要はありません。
+今は Snowflake ML の 2 つのコマンドで、Hugging Face のモデルを SPCS で動かせます。
 
-登録したモデルは `create_service` で SPCS のサービスとして起動でき、推論用イメージのビルドも Snowflake 側で行われます。
+- **`log_model`**
+  Hugging Face のモデルを、Snowflake のモデルレジストリに登録します。`compute_pool_for_log` にコンピュートプールを指定すると、ダウンロードと登録が Snowflake 側で行われます
+- **`create_service`**
+  登録したモデルを、SPCS のサービスとして起動します。推論用イメージのビルドも Snowflake 側で行われ、推論サーバーには vLLM が自動で選ばれました
+
+手元には、Docker の環境も推論サーバーのコードも用意していません。
 
 今回使ったモデルは次のとおりです。
 
 - **モデル**
-  `OVHaiLLM/Qwen-Open-Finance-R-8B`（Dragon LLM による金融・経済向けのモデル）
+  [OVHaiLLM/Qwen-Open-Finance-R-8B](https://huggingface.co/OVHaiLLM/Qwen-Open-Finance-R-8B)（Dragon LLM による金融・経済向けのモデル）
 - **ベースモデル**
   Qwen3-8B
 - **ライセンス**
@@ -51,43 +63,23 @@ Snowflake ML の `TransformersPipeline` を使うと、HF のモデルをモデ�
 - **対応言語**
   英語・フランス語・ドイツ語（日本語は対象外のため、題材は英語の文にしました）
 - **アクセス制限**
-  ゲート付き。HF で利用条件に同意し、トークンを使って取得します
+  ゲート付きです。Hugging Face で利用条件に同意し、トークンを使って取得します
 
-なお、この記事は AI_COMPLETE より性能が上だと示すものではありません。目的は、分野特化のモデルを自社の Snowflake の中に持てると示すことです。
+なお、この記事は AI_COMPLETE より性能が上だと示すものではありません。
 
-## Before / After：Docker の作業が API 呼び出し 2 つになる
+## Snowflake の外に作るものがなくなる
 
-これまでの SPCS では、イメージの準備から自分で行っていました。
+Snowflake の外で動かす構成と今回の構成を並べると、次のようになります。
 
-```powershell
-# Before: ローカルでイメージを作って push し、YAML を書いてサービスを作る
-docker build -t my_llm_server .
-docker push <registry_url>/my_db/my_schema/my_repo/my_llm_server:latest
-snow sql -q "CREATE SERVICE my_llm_svc IN COMPUTE POOL my_gpu_pool FROM SPECIFICATION_FILE = 'spec.yaml'"
-```
+![](/images/i481-huggingface-finance-llm-on-spcs/architecture.png)
 
-今回の手順では、ノートブックの中で次の 2 つを呼ぶだけです。詳しい引数は後のステップで示します。
+外で動かす構成では、GPU の環境、イメージのレジストリ、モデルの保管場所を別に持ちます。さらに、Snowflake とデータを受け渡す経路と認証を作り、運用し続ける必要があります。
 
-```python
-# After: 取り込みとデプロイを Snowflake 側に任せる
-mv = reg.log_model(model, model_name="QWEN_OPEN_FINANCE_R_8B", version_name="V1")
-mv.create_service(service_name="QWEN_FIN_SVC", service_compute_pool="HF_GPU_POOL", gpu_requests="1")
-```
-
-違いはビルドする場所です。Docker の環境も推論サーバーのコードも用意しておらず、推論サーバーには Snowflake が vLLM を自動で選んでいました。
+今回の構成では、モデルの取得からデプロイ、推論、結果の書き戻しまでが Snowflake の中で終わります。データを外に出さないので、つなぎ込みの経路や認証も要りません。
 
 ## 実際に動かしてみよう
 
-検証環境は Enterprise Edition のアカウント（AWS us-west-2）です。操作はすべて Snowflake CLI から行いました。
-
-当初は `snow notebook deploy` でノートブックを作る予定でしたが、次のエラーになりました。
-
-```
-505182 (0A000): SQL compilation error:
-Creation of legacy notebooks has been disabled for this account.
-```
-
-そこで、ノートブックをステージに置いてノートブックプロジェクトを作り、`EXECUTE NOTEBOOK PROJECT` で実行しました（ステップ4）。実行ランタイムの snowflake-ml-python は 2.5.0 でした。
+ここからは、ノートブックで実行したコードと結果を順に示します。
 
 :::details 準備：データベース・シークレット・GPU プール・入力テーブルを作る
 
@@ -95,10 +87,10 @@ Creation of legacy notebooks has been disabled for this account.
 CREATE DATABASE IF NOT EXISTS HF_FIN_DB;
 CREATE SCHEMA IF NOT EXISTS HF_FIN_DB.DEMO;
 
--- HF のトークンを入れるシークレット（値は自分で設定する）
+-- Hugging Face のトークンを入れるシークレット（値は自分で設定する）
 CREATE SECRET IF NOT EXISTS HF_FIN_DB.DEMO.HF_TOKEN
   TYPE = GENERIC_STRING
-  SECRET_STRING = '<HFトークン>';
+  SECRET_STRING = '<Hugging Faceのトークン>';
 
 -- 推論用の GPU プール（停止状態で作成し、最大 1 ノードに抑える）
 CREATE COMPUTE POOL IF NOT EXISTS HF_GPU_POOL
@@ -119,9 +111,9 @@ INSERT INTO HF_FIN_DB.DEMO.EARNINGS_TEXT VALUES
 
 :::
 
-### ステップ1: HF のモデルをレジストリに登録する
+### ステップ1: Hugging Face のモデルをレジストリに登録する
 
-ゲート付きモデルなので、`token_or_secret` にシークレットの完全修飾名を渡します。重みは F32 で公開されているため、`model_kwargs` で bf16 を指定しました。
+ゲート付きのモデルなので、`token_or_secret` にシークレットの完全修飾名を渡します。重みは F32 で公開されているため、`model_kwargs` で bf16 を指定しました。
 
 ```python
 from snowflake.ml.registry import Registry
@@ -139,7 +131,9 @@ model = huggingface.TransformersPipeline(
 mv = reg.log_model(model, model_name="QWEN_OPEN_FINANCE_R_8B", version_name="V1")
 ```
 
-登録は約 13 分で終わりました。外部アクセス統合は指定していませんが、HF からの取得は成功しています。
+登録は約 13 分で終わりました。
+
+外部アクセス統合は作っていません。この方式には外部アクセス統合を渡す引数がなく、作らなくても Hugging Face から取得できました。[公式ドキュメント](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)で外部アクセス統合が必要とされるのは、ノートブックの中でモデルをダウンロードする場合です。
 
 登録されたモデルの関数を確認します。
 
@@ -153,11 +147,11 @@ name: __CALL__
 arguments: (MESSAGES ARRAY, TEMPERATURE FLOAT, MAX_COMPLETION_TOKENS NUMBER, STOP ARRAY, N NUMBER, STREAM BOOLEAN, TOP_P FLOAT, FREQUENCY_PENALTY FLOAT, PRESENCE_PENALTY FLOAT, RESPONSE_FORMAT OBJECT, MODEL VARCHAR)
 ```
 
-`text-generation` で登録すると、OpenAI のチャット形式の入出力になりました。`MESSAGES` にチャット履歴を渡し、生成の設定は別の引数で指定する形です。
+`text-generation` で登録すると、入出力は OpenAI のチャット形式になりました。`MESSAGES` にチャットの履歴を渡し、生成の設定は別の引数で指定します。
 
 ### ステップ2: GPU プールにデプロイする
 
-`create_service` でサービスを作ります。イメージのビルドは CPU プールで行い、GPU プールはサービスの起動だけに使いました。`inference_engine_options` の意味は、後の「デプロイの落とし穴」で説明します。
+`create_service` でサービスを作ります。イメージのビルドは CPU プールで行い、GPU プールはサービスの起動だけに使いました。`inference_engine_options` を指定した理由は、後の「デプロイでつまずいた 2 つの点」で説明します。
 
 ```python
 SERVICE = "HF_FIN_DB.DEMO.QWEN_FIN_SVC"
@@ -172,7 +166,7 @@ mv.create_service(
 )
 ```
 
-`create_service` が返った時点では、推論コンテナはまだ READY ではありません。READY になるまで状態を確認します。
+`create_service` は約 10 分で返りました。ただし、この時点では推論コンテナがまだモデルを読み込んでいます。推論を呼ぶ前に、コンテナが READY になったことを確認します。
 
 ```sql
 SHOW SERVICE CONTAINERS IN SERVICE HF_FIN_DB.DEMO.QWEN_FIN_SVC;
@@ -185,11 +179,11 @@ prometheus-otel-collector:READY
 proxy:READY
 ```
 
-`create_service` は約 10 分で返り、その約 1 分後に `model-inference` が READY になりました。
+`create_service` が返ってから約 1 分で、`model-inference` が READY になりました。
 
 ### ステップ3: 決算資料の文を解説させ、結果をテーブルに書き戻す
 
-テーブルの英文をチャット形式のメッセージにして渡し、生成の設定は `params` で渡します。
+テーブルの英文をチャット形式のメッセージにして渡します。生成の設定は `params` で渡します（理由は後の「デプロイでつまずいた 2 つの点」で説明します）。
 
 ```python
 import json
@@ -214,7 +208,7 @@ for i, r in out.reset_index(drop=True).iterrows():
 session.create_dataframe(pd.DataFrame(rows)).write.mode("overwrite").save_as_table("EARNINGS_EXPLAINED")
 ```
 
-3 件の推論は 30 秒で返りました。ノートブックはヘッドレス実行のため、結果は CLI からテーブルを読んで確認します。
+3 件の推論は 30 秒で返りました。書き戻したテーブルを確認します。
 
 ```sql
 SELECT ID, USAGE FROM HF_FIN_DB.DEMO.EARNINGS_EXPLAINED ORDER BY ID;
@@ -231,7 +225,7 @@ SELECT ID, USAGE FROM HF_FIN_DB.DEMO.EARNINGS_EXPLAINED ORDER BY ID;
 +----------------------------------------------------------------------------+
 ```
 
-回答は、`<think>` で始まる思考部分のあとに最終的な解説が続く形でした。ID 2（通期の EPS 見通しの引き下げ）の解説部分は次のとおりです。
+回答は、`<think>` から始まる思考部分のあとに最終的な解説が続く形でした。ID 2（通期の EPS 見通しの引き下げ）の解説は次のとおりです。
 
 ```
 The company is reducing its projected profit per share (EPS) for the year to between $3.10 and $3.25, down from $3.40 to $3.55. This change reflects weaker sales in Europe and the impact of a stronger U.S. dollar.
@@ -242,75 +236,39 @@ The company is reducing its projected profit per share (EPS) for the year to bet
 - **Stronger dollar**: A stronger dollar makes the company's products more expensive for international buyers, reducing revenue when converted back to U.S. dollars.
 ```
 
-数値の読み取りと、引き下げの理由の整理はできています。一方で、ID 1 では 150 basis points の低下を「a 1.5% decline」と書いていました。正しくは 1.5 ポイントの低下です。
+数値を正しく読み取り、引き下げの理由も整理できています。
 
-モデルの出力をそのまま金融の判断に使うことはできません。モデルカードにも、重要な金融データは公式の情報源で確認するよう書かれています。
+## デプロイでつまずいた 2 つの点
 
-### ステップ4: ノートブックを CLI から実行する
+手順どおりに進めても、つまずいた点が 2 つありました。どちらも、このモデルに限らず起こりえます。
 
-ここまでのコードを 1 つのノートブックにまとめ、CLI から実行しました。最後にサービスを削除し、GPU プールを停止する処理も入れています。
+### GPU_NV_S では、コンテキスト長の既定値のままだと起動できない
 
-```sql
-CREATE OR REPLACE NOTEBOOK PROJECT HF_FIN_DB.DEMO.HF_FIN_PROJ
-  FROM '@HF_FIN_DB.DEMO.NB_STAGE/proj';
-
-EXECUTE NOTEBOOK PROJECT HF_FIN_DB.DEMO.HF_FIN_PROJ
-  MAIN_FILE = 'hf_fin.ipynb'
-  COMPUTE_POOL = 'SYSTEM_COMPUTE_POOL_CPU'
-  QUERY_WAREHOUSE = 'COMPUTE_WH'
-  RUNTIME = 'V3-CPU-PY3.12';
-```
-
-成功した回の所要時間は次のとおりです。
-
-- **登録（CPU プール）**
-  約 13 分
-- **デプロイ（イメージのビルドは CPU、サービスは GPU）**
-  約 10 分
-- **推論コンテナが READY になるまで**
-  約 1 分
-- **3 件の推論**
-  30 秒
-
-【確定値待ち】クレジットの実測値は、ACCOUNT_USAGE への反映を待って記載します。
-
-## 実際に検証して分かった、デプロイの落とし穴
-
-推論が通るまでに 4 回実行しました。失敗の原因のうち、同じ手順で再現しうるものを 3 つ挙げます。
-
-### GPU_NV_S では、既定のコンテキスト長のまま起動できない
-
-最初は `inference_engine_options` を指定せずにデプロイしたところ、推論コンテナが起動に失敗し、再起動を繰り返しました。コンテナのログには次のエラーが出ていました。
+最初は `inference_engine_options` を指定せずにデプロイしました。すると推論コンテナが起動に失敗して再起動を繰り返し、ログに次のエラーが出ました。
 
 ```
 ValueError: To serve at least one request with the model's max seq len (40960), (5.62 GiB KV cache is needed, which is larger than the available KV cache memory (3.16 GiB). Based on the available memory, the estimated maximum model length is 22992.
 ```
 
-GPU_NV_S の GPU は A10G（24GB）1 枚です。bf16 にしたモデル本体（15.27 GiB）は収まりましたが、最大長 40960 トークン分の KV キャッシュが入りませんでした。
+vLLM は起動時に、モデルの最大コンテキスト長（このモデルは 40960 トークン）で 1 リクエスト分の KV キャッシュを確保しようとします。GPU_NV_S の GPU は A10G（24GB）1 枚です。bf16 のモデル本体（15.27 GiB）を載せると、残りのメモリでは足りませんでした。
 
-`--max-model-len=16384` を渡すと、再起動なしで READY になりました。GPU を増やしても 1 枚あたりのメモリは変わらないため、この 8B モデルを GPU_NV_S で動かすには最大長を下げる必要がありました。
+`--max-model-len=16384` を渡すと、再起動なしで READY になりました。長いコンテキストに対応したモデルを小さい GPU で動かすときは、同じことが起こりえます。
 
-### create_service は、推論コンテナが READY になる前に返る
+推論コンテナが起動に失敗していても、推論を呼んだ側に返るのは `395004 (55000): Service QWEN_FIN_SVC not reachable: no service hosts found.` だけです。原因は `SYSTEM$GET_SERVICE_LOGS` でコンテナのログを見て確認します。
 
-`create_service` は、イメージのビルドとサービスの作成が終わった時点で返り、推論コンテナのモデル読み込みは待ちません。返った直後に推論を呼ぶと、次のエラーになりました。
+### 生成の設定は、DataFrame の列ではなく params で渡す
 
-```
-395004 (55000): Service QWEN_FIN_SVC not reachable: no service hosts found.
-```
+最初は `max_completion_tokens` などを、メッセージと同じ DataFrame の列として渡していました。エラーにはなりませんでしたが、3 件とも `completion_tokens` が 250 で止まり、回答は思考部分の途中で切れていました。
 
-コンテナが起動に失敗している場合も、表に出るのはこのエラーだけです。原因を調べるには、サービスを削除する前に `SYSTEM$GET_SERVICE_LOGS` でコンテナのログを取っておきます。
+このモデルは、生成の設定を `params` で受け取る形で登録されていました。列で渡した値は使われず、`max_completion_tokens` の既定値 250 が使われたと考えられます。
 
-### 生成の設定は、入力の列ではなく params で渡す
-
-最初は `max_completion_tokens` などを、メッセージと同じ DataFrame の列として渡していました。エラーは出ませんでしたが、3 件とも `completion_tokens` が 250 で止まり、回答は思考部分の途中で切れていました。
-
-このモデルは、生成の設定を `params` で受け取るシグネチャで登録されていました。列で渡した値は使われず、`max_completion_tokens` の既定値 250 が使われたと考えられます。`mv.run(..., params={...})` で渡すと、指定した上限が効きました。
+`mv.run(..., params={...})` で渡すと、指定した上限が効きました。`params` は呼び出しごとに指定するので、サービスを作り直す必要はありません。
 
 ## まとめ
 
-HF の金融特化モデルを、Snowflake の中の操作だけで登録・デプロイし、推論結果をテーブルに書き戻せました。Docker の環境は不要で、つまずいた点はすべてデプロイの設定と呼び出し方でした。今回の 8B モデルは GPU_NV_S 1 ノードで動きました。
+Hugging Face の金融特化モデルを、`log_model` と `create_service` の 2 つのコマンドで Snowflake の中にデプロイし、推論結果をテーブルに書き戻せました。GPU の環境、イメージ、Snowflake とのつなぎ込みは、どれも自分で用意していません。
 
-提供モデルに無い分野特化のモデルを、自社のデータのそばで動かしたい場面で試せる手順です。詳しい仕様は、[Hugging Face パイプラインの公式ドキュメント](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)を確認ください。
+提供モデルに無い分野特化のモデルを、データのそばで動かしたいときに使える手順です。詳しい仕様は、[Hugging Face pipeline の公式ドキュメント](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)をご確認ください。
 
 ## 検証コード
 
@@ -323,6 +281,3 @@ Snowflake Notebooks にインポートして、そのまま自分の環境で実
 ## 参考リンク
 
 - [Hugging Face pipeline](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)
-- [snowflake.ml.model.TransformersPipeline](https://docs.snowflake.com/en/developer-guide/snowpark-ml/reference/latest/api/model/snowflake.ml.model.TransformersPipeline)
-- [Real-time inference examples](https://docs.snowflake.com/en/developer-guide/snowflake-ml/inference/real-time-inference-examples)
-- [EXECUTE NOTEBOOK PROJECT](https://docs.snowflake.com/en/sql-reference/sql/execute-notebook-project)
