@@ -3,7 +3,8 @@ title: "Hugging Faceの金融特化LLMを、2つのコマンドでSnowflakeの�
 emoji: "💹"
 type: "tech"
 topics: ["snowflake", "huggingface", "spcs", "llm", "snowparkml"]
-published: false
+published: true
+published_at: 2026-12-13 00:15
 ---
 
 ## この記事で分かること
