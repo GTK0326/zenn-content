@@ -10,7 +10,7 @@ published: false
 
 Hugging Face の金融特化 LLM を、Snowflake の中の操作だけで GPU にデプロイし、推論まで通しました。分野特化のモデルも自社の Snowflake の中で動かせることを示すのが目的です。
 
-使ったのは `log_model` と `create_service` の 2 つのコマンドだけです。モデルのダウンロードも推論用イメージのビルドも、Snowflake 側で行われます。英語の決算資料の文を解説させ、回答をテーブルに書き戻すところまで確認しました。
+使ったコマンドは `log_model` と `create_service` の 2 つだけです。モデルのダウンロードも推論用イメージのビルドも、Snowflake 側で行われます。英語の決算資料の文を解説させ、回答をテーブルに書き戻すところまで確認しました。
 
 公式ドキュメント: [Hugging Face pipeline](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)
 
@@ -26,9 +26,9 @@ Hugging Face のモデルをレジストリに登録する機能（`Transformers
 
 ## 分野特化の LLM を自分で動かすには、用意するものが多い
 
-Snowflake で LLM を使う一番手軽な方法は、AI_COMPLETE で提供モデルを呼ぶことです。ただし、選べるのは Snowflake が用意したモデルだけです。金融や法務などの分野特化モデルも、提供リストに無ければ使えません。
+Snowflake で LLM を使う一番手軽な方法は、AI_COMPLETE で提供モデルを呼ぶことです。ただし、選べるのは Snowflake が用意したモデルだけです。金融や法務などの分野特化モデルも、リストに無ければ使えません。
 
-リストに無いモデルを動かすには、推論の環境を自分で用意します。Snowflake の外で動かす場合、用意するものは次の 4 つです。
+リストに無いモデルを Snowflake の外で動かすなら、次の 4 つを自分で用意します。
 
 - **GPU の実行環境**
   ECS や SageMaker などで GPU のインスタンスを用意し、推論サーバーを動かします
@@ -39,16 +39,16 @@ Snowflake で LLM を使う一番手軽な方法は、AI_COMPLETE で提供モ�
 - **Snowflake とのつなぎ込み**
   推論したいデータを外へ渡し、結果を Snowflake に書き戻す経路と認証を作ります
 
-Snowflake の中で動かすなら、Snowpark Container Services（SPCS）を使えます。ただ、以前は SPCS でも、Docker イメージを手元でビルドして push し、サービス仕様の YAML を書く必要がありました。Docker と推論サーバーの知識が前提で、気軽には試せませんでした。
+Snowflake の中なら、Snowpark Container Services（SPCS）で動かせます。ただ以前は、Docker イメージを手元でビルドして push し、サービス仕様の YAML も書く必要がありました。Docker と推論サーバーの知識が前提で、気軽には試せませんでした。
 
 ## 2 つのコマンドで、Hugging Face のモデルを Snowflake の中で動かせる
 
 今は Snowflake ML の 2 つのコマンドで、Hugging Face のモデルを SPCS で動かせます。
 
 - **`log_model`**
-  Hugging Face のモデルを、Snowflake のモデルレジストリに登録します。`compute_pool_for_log` にコンピュートプールを指定すると、ダウンロードと登録が Snowflake 側で行われます
+  Hugging Face のモデルを、Snowflake のモデルレジストリに登録します。`compute_pool_for_log` を指定すると、ダウンロードと登録はそのプールで行われます
 - **`create_service`**
-  登録したモデルを、SPCS のサービスとして起動します。推論用イメージのビルドも Snowflake 側で行われ、推論サーバーには vLLM が自動で選ばれました
+  登録したモデルを、SPCS のサービスとして起動します。推論用イメージのビルドも Snowflake 側で行われます。推論サーバーには、指定しなくても vLLM が選ばれました
 
 手元には、Docker の環境も推論サーバーのコードも用意していません。
 
@@ -69,17 +69,17 @@ Snowflake の中で動かすなら、Snowpark Container Services（SPCS）を使
 
 ## Snowflake の外に作るものがなくなる
 
-Snowflake の外で推論環境を作る場合の構成は、たとえば次のようになります。
+まず、Snowflake の外で推論環境を作る場合の構成例です。
 
 ![Snowflake の外で推論環境を作る場合の構成例](/images/i481-huggingface-finance-llm-on-spcs/arch_outside.png)
 
-今回の構成は次のとおりです。
+GPU の環境、イメージのレジストリ、モデルの保管場所を別に持ちます。さらに、Snowflake とデータを受け渡す経路と認証を作り、運用し続ける必要があります。
+
+次に、今回の構成です。
 
 ![Snowflake の中で動かす今回の構成](/images/i481-huggingface-finance-llm-on-spcs/arch_inside.png)
 
-外で動かす構成では、GPU の環境、イメージのレジストリ、モデルの保管場所を別に持ちます。さらに、Snowflake とデータを受け渡す経路と認証を作り、運用し続ける必要があります。
-
-今回の構成では、モデルの取得からデプロイ、推論、結果の書き戻しまでが Snowflake の中で終わります。データを外に出さないので、つなぎ込みの経路や認証も要りません。
+こちらは、モデルの取得からデプロイ、推論、結果の書き戻しまでが Snowflake の中で終わります。データを外に出さないので、つなぎ込みの経路や認証も要りません。
 
 ## 実際に動かしてみよう
 
@@ -244,7 +244,7 @@ The company is reducing its projected profit per share (EPS) for the year to bet
 - **Stronger dollar**: A stronger dollar makes the company's products more expensive for international buyers, reducing revenue when converted back to U.S. dollars.
 ```
 
-数値を正しく読み取り、引き下げの理由も整理できています。
+見通しの数値と、引き下げの理由（欧州の需要とドル高）を取り出せています。
 
 ステップ3が終わった時点の状態は次のとおりです。
 
@@ -252,7 +252,7 @@ The company is reducing its projected profit per share (EPS) for the year to bet
 
 ## デプロイでつまずいた 2 つの点
 
-手順どおりに進めても、つまずいた点が 2 つありました。どちらも、このモデルに限らず起こりえます。
+手順どおりに進めても、つまずいた点が 2 つありました。どちらも、このモデル固有の設定が原因ではありません。
 
 ### GPU_NV_S では、コンテキスト長の既定値のままだと起動できない
 
@@ -262,7 +262,9 @@ The company is reducing its projected profit per share (EPS) for the year to bet
 ValueError: To serve at least one request with the model's max seq len (40960), (5.62 GiB KV cache is needed, which is larger than the available KV cache memory (3.16 GiB). Based on the available memory, the estimated maximum model length is 22992.
 ```
 
-vLLM は起動時に、モデルの最大コンテキスト長（このモデルは 40960 トークン）で 1 リクエスト分の KV キャッシュを確保しようとします。GPU_NV_S の GPU は A10G（24GB）1 枚です。bf16 のモデル本体（15.27 GiB）を載せると、残りのメモリでは足りませんでした。
+vLLM は起動時に、最大コンテキスト長で 1 リクエスト分の KV キャッシュを確保しようとします。このモデルの最大コンテキスト長は 40960 トークンです。
+
+GPU_NV_S の GPU は A10G（24GB）1 枚です。bf16 のモデル本体（15.27 GiB）を載せると、残りのメモリでは足りませんでした。
 
 `--max-model-len=16384` を渡すと、再起動なしで READY になりました。長いコンテキストに対応したモデルを小さい GPU で動かすときは、同じことが起こりえます。
 
@@ -276,7 +278,7 @@ vLLM は起動時に、モデルの最大コンテキスト長（このモデル
 
 ## まとめ
 
-Hugging Face の金融特化モデルを、`log_model` と `create_service` の 2 つのコマンドで Snowflake の中にデプロイし、推論結果をテーブルに書き戻せました。GPU の環境、イメージ、Snowflake とのつなぎ込みは、どれも自分で用意していません。
+Hugging Face の金融特化モデルを、`log_model` と `create_service` で Snowflake の中にデプロイしました。推論結果もテーブルに書き戻せました。GPU の環境、イメージ、Snowflake とのつなぎ込みは、どれも自分で用意していません。
 
 提供モデルに無い分野特化のモデルを、データのそばで動かしたいときに使える手順です。詳しい仕様は、[Snowflake 公式ドキュメントの「Hugging Face pipeline」](https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/built-in-models/hugging-face)をご確認ください。
 
