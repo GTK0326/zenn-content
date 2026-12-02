@@ -149,6 +149,10 @@ arguments: (MESSAGES ARRAY, TEMPERATURE FLOAT, MAX_COMPLETION_TOKENS NUMBER, STO
 
 `text-generation` で登録すると、入出力は OpenAI のチャット形式になりました。`MESSAGES` にチャットの履歴を渡し、生成の設定は別の引数で指定します。
 
+ステップ1が終わった時点の状態は次のとおりです。
+
+![ステップ1が終わった時点の状態](/images/i481-huggingface-finance-llm-on-spcs/step1.png)
+
 ### ステップ2: GPU プールにデプロイする
 
 `create_service` でサービスを作ります。イメージのビルドは CPU プールで行い、GPU プールはサービスの起動だけに使いました。`inference_engine_options` を指定した理由は、後の「デプロイでつまずいた 2 つの点」で説明します。
@@ -180,6 +184,10 @@ proxy:READY
 ```
 
 `create_service` が返ってから約 1 分で、`model-inference` が READY になりました。
+
+ステップ2が終わった時点の状態は次のとおりです。
+
+![ステップ2が終わった時点の状態](/images/i481-huggingface-finance-llm-on-spcs/step2.png)
 
 ### ステップ3: 決算資料の文を解説させ、結果をテーブルに書き戻す
 
@@ -237,6 +245,10 @@ The company is reducing its projected profit per share (EPS) for the year to bet
 ```
 
 数値を正しく読み取り、引き下げの理由も整理できています。
+
+ステップ3が終わった時点の状態は次のとおりです。
+
+![ステップ3が終わった時点の状態](/images/i481-huggingface-finance-llm-on-spcs/step3.png)
 
 ## デプロイでつまずいた 2 つの点
 
